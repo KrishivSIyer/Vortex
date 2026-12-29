@@ -50,6 +50,11 @@ $publicFunctions = @(
     'Invoke-OrchVerifyGate'
     'Invoke-CriticReview'
     'Invoke-VerifyAndCriticLoop'
+    'Format-JarvisMessage'
+    'Test-JarvisQuietHour'
+    'Get-JarvisFfmpegArg'
+    'Get-JarvisTtsBackend'
+    'Send-JarvisAlert'
 ) | Where-Object { Get-Command -Name $_ -ErrorAction SilentlyContinue }
 
 if ($publicFunctions) {

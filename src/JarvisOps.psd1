@@ -34,6 +34,11 @@
         'Invoke-OrchVerifyGate'
         'Invoke-CriticReview'
         'Invoke-VerifyAndCriticLoop'
+        'Format-JarvisMessage'
+        'Test-JarvisQuietHour'
+        'Get-JarvisFfmpegArg'
+        'Get-JarvisTtsBackend'
+        'Send-JarvisAlert'
     )
     CmdletsToExport   = @()
     VariablesToExport = @()

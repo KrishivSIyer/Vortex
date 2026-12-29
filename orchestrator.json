@@ -43,6 +43,8 @@
     "backend": "piper",
     "piper_exe": "piper.exe",
     "piper_model": "en_GB-alan-medium.onnx",
+    "ffmpeg_exe": "ffmpeg",
+    "voice_preset": "ultron",
     "fallback_to_windows_sapi": true,
     "quiet_hours": ["23:00", "07:00"],
     "max_words": 20
