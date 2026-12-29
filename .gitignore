@@ -1,0 +1,25 @@
+# Orchestrator runtime artifacts & isolated worktrees
+.runs/
+.worktrees/
+
+# Environment & secrets
+.env
+.env.*
+*.pem
+*.key
+
+# Test & linter caches
+.pytest_cache/
+.ruff_cache/
+TestResults/
+coverage.xml
+
+# Audio temp files
+*.wav
+*.tmp
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

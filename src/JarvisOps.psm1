@@ -1,0 +1,33 @@
+#Requires -Version 5.1
+<#
+.SYNOPSIS
+    Root module loader for JarvisOps.
+.DESCRIPTION
+    Dot-sources all .ps1 files under src/ subdirectories in deterministic order.
+#>
+
+Set-StrictMode -Version Latest
+
+$moduleRoot = $PSScriptRoot
+$subDirs = @('Core', 'Safety', 'Slasher', 'Agents', 'Verify', 'TTS', 'Integrations')
+
+foreach ($dir in $subDirs) {
+    $fullDir = Join-Path -Path $moduleRoot -ChildPath $dir
+    if (-not (Test-Path -Path $fullDir -PathType Container)) {
+        continue
+    }
+
+    $scripts = Get-ChildItem -Path $fullDir -Filter '*.ps1' -File | Sort-Object -Property Name
+    foreach ($script in $scripts) {
+        . $script.FullName
+    }
+}
+
+$publicFunctions = @(
+    'Get-OrchConfig'
+    'Test-OrchConfig'
+) | Where-Object { Get-Command -Name $_ -ErrorAction SilentlyContinue }
+
+if ($publicFunctions) {
+    Export-ModuleMember -Function $publicFunctions
+}

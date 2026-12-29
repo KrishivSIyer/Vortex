@@ -1,0 +1,50 @@
+{
+  "general": {
+    "default_mode": "gated",
+    "max_retries_per_milestone": 3,
+    "max_parallel_tasks": 3,
+    "worktree_root": "../.worktrees"
+  },
+  "agents": {
+    "profiles": {
+      "agy": {
+        "command": "agy",
+        "sandbox_capable": true,
+        "tier": "primary"
+      },
+      "opencode": {
+        "command": "opencode",
+        "sandbox_capable": false,
+        "tier": "secondary"
+      },
+      "ollama_local": {
+        "command": "ollama",
+        "model": "qwen2.5-coder:7b",
+        "sandbox_capable": true,
+        "tier": "fallback"
+      }
+    },
+    "roles": {
+      "spec": ["agy", "opencode", "ollama_local"],
+      "planner": ["agy", "opencode", "ollama_local"],
+      "builder": ["agy", "opencode", "ollama_local"],
+      "critic": ["opencode", "ollama_local", "agy"]
+    }
+  },
+  "token_slasher": {
+    "max_spec_tokens": 8000,
+    "max_plan_tokens": 12000,
+    "max_build_tokens": 16000,
+    "max_log_lines": 40,
+    "exclude_globs": [".git/*", "node_modules/*", ".runs/*", "*.lock", "dist/*"]
+  },
+  "tts": {
+    "enabled": true,
+    "backend": "piper",
+    "piper_exe": "piper.exe",
+    "piper_model": "en_GB-alan-medium.onnx",
+    "fallback_to_windows_sapi": true,
+    "quiet_hours": ["23:00", "07:00"],
+    "max_words": 20
+  }
+}

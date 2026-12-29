@@ -1,0 +1,22 @@
+@{
+    RootModule        = 'JarvisOps.psm1'
+    ModuleVersion     = '0.2.0'
+    GUID              = '7f4e9a2c-3d6b-4e81-9c1a-2b5f8d4e6a10'
+    Author            = 'JARVIS-Ops'
+    CompanyName       = 'JARVIS-Ops'
+    Copyright         = '(c) 2026 JARVIS-Ops. Open-Source.'
+    Description       = 'Free, token-efficient 100% PowerShell AI coding orchestrator with fail-closed safety and async TTS.'
+    PowerShellVersion = '5.1'
+    FunctionsToExport = @(
+        'Get-OrchConfig'
+        'Test-OrchConfig'
+    )
+    CmdletsToExport   = @()
+    VariablesToExport = @()
+    AliasesToExport   = @()
+    PrivateData       = @{
+        PSData = @{
+            Tags = @('Orchestrator', 'AI', 'PowerShell', 'JarvisOps')
+        }
+    }
+}
