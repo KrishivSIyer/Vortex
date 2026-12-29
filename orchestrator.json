@@ -7,28 +7,45 @@
   },
   "agents": {
     "profiles": {
+      "agy_cli": {
+        "command": "agy",
+        "sandbox_capable": true,
+        "timeout_sec": 300,
+        "tier": "primary"
+      },
+      "opencode_cli": {
+        "command": "opencode",
+        "args": ["run", "--auto", "--archived"],
+        "sandbox_capable": true,
+        "timeout_sec": 300,
+        "tier": "primary"
+      },
+      "ollama_local": {
+        "endpoint": "http://localhost:11434/v1/chat/completions",
+        "model": "qwen3.5-4b-32k",
+        "sandbox_capable": true,
+        "timeout_sec": 180,
+        "tier": "local"
+      },
       "agy": {
         "command": "agy",
         "sandbox_capable": true,
+        "timeout_sec": 300,
         "tier": "primary"
       },
       "opencode": {
         "command": "opencode",
         "sandbox_capable": false,
+        "timeout_sec": 300,
         "tier": "secondary"
-      },
-      "ollama_local": {
-        "command": "ollama",
-        "model": "qwen2.5-coder:7b",
-        "sandbox_capable": true,
-        "tier": "fallback"
       }
     },
     "roles": {
-      "spec": ["agy", "opencode", "ollama_local"],
-      "planner": ["agy", "opencode", "ollama_local"],
-      "builder": ["agy", "opencode", "ollama_local"],
-      "critic": ["opencode", "ollama_local", "agy"]
+      "triage": ["ollama_local"],
+      "spec": ["agy_cli", "ollama_local"],
+      "planner": ["agy_cli"],
+      "builder": ["opencode_cli", "agy_cli"],
+      "critic": ["agy_cli"]
     }
   },
   "token_slasher": {

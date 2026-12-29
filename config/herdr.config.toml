@@ -1,0 +1,5 @@
+[terminal]
+kitty_graphics = false
+
+[worktrees]
+directory = "C:/Users/krish/jarvis-ops/.worktrees"

@@ -148,7 +148,10 @@ function Invoke-OpenAIAgentEndpoint {
     )
 
     $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
-    $endpoint = [string]$AgentProfile.endpoint
+    $endpoint = ([string]$AgentProfile.endpoint).TrimEnd('/')
+    if ($endpoint -notmatch '/chat/completions$') {
+        $endpoint = "$endpoint/chat/completions"
+    }
     $model = if ($AgentProfile.PSObject.Properties.Name -contains 'model') { [string]$AgentProfile.model } else { 'default' }
     $headers = @{ 'Content-Type' = 'application/json' }
 
@@ -277,7 +280,24 @@ function Invoke-AgentCli {
     }
 
     $command = if ($AgentProfile.PSObject.Properties.Name -contains 'command') { [string]$AgentProfile.command } else { '' }
+    $effectiveTimeout = if ($PSBoundParameters.ContainsKey('TimeoutSeconds')) {
+        $TimeoutSeconds
+    }
+    elseif ($AgentProfile.PSObject.Properties.Name -contains 'timeout_sec' -and [int]$AgentProfile.timeout_sec -gt 0) {
+        [int]$AgentProfile.timeout_sec
+    }
+    else {
+        $TimeoutSeconds
+    }
+
     $cliArgs = [System.Collections.Generic.List[string]]::new()
+    if ($AgentProfile.PSObject.Properties.Name -contains 'args' -and $null -ne $AgentProfile.args) {
+        foreach ($extraArg in @($AgentProfile.args)) {
+            if (-not [string]::IsNullOrWhiteSpace([string]$extraArg)) {
+                $cliArgs.Add([string]$extraArg)
+            }
+        }
+    }
     if ($sandboxApplied) {
         $sandboxArg = if ($AgentProfile.PSObject.Properties.Name -contains 'sandbox_flag' -and -not [string]::IsNullOrWhiteSpace([string]$AgentProfile.sandbox_flag)) {
             [string]$AgentProfile.sandbox_flag
@@ -355,7 +375,7 @@ function Invoke-AgentCli {
 
         $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
         $stderrTask = $proc.StandardError.ReadToEndAsync()
-        $exited = $proc.WaitForExit($TimeoutSeconds * 1000)
+        $exited = $proc.WaitForExit($effectiveTimeout * 1000)
 
         if (-not $exited) {
             try { $proc.Kill() } catch { $null = $_ }
@@ -363,7 +383,7 @@ function Invoke-AgentCli {
             return [PSCustomObject]@{
                 Success        = $false
                 Output         = ''
-                Error          = "Agent CLI '$command' timed out after ${TimeoutSeconds}s."
+                Error          = "Agent CLI '$command' timed out after ${effectiveTimeout}s."
                 ExitCode       = 124
                 IsRateLimited  = $false
                 IsTimeout      = $true

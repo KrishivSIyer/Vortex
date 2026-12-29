@@ -7,7 +7,8 @@
 function Resolve-OrchRoleName {
     <#
     .SYNOPSIS
-        Normalizes role aliases (plan->planner, build->builder, review->critic, triage->spec).
+        Normalizes role aliases (plan->planner, build->builder, review->critic).
+        Triage is preserved as a first-class role.
     #>
     [CmdletBinding()]
     [OutputType([string])]
@@ -22,7 +23,6 @@ function Resolve-OrchRoleName {
         'plan' { return 'planner' }
         'build' { return 'builder' }
         'review' { return 'critic' }
-        'triage' { return 'spec' }
         default { return $normalized }
     }
 }
@@ -45,7 +45,12 @@ function Get-OrchRoleCandidate {
 
     $resolvedRole = Resolve-OrchRoleName -Role $Role
     if (-not ($Config.agents.roles.PSObject.Properties.Name -contains $resolvedRole)) {
-        throw [System.ArgumentException]::new("Role '$Role' (resolved: '$resolvedRole') is not defined in orchestrator.json agents.roles.")
+        if ($resolvedRole -eq 'triage' -and ($Config.agents.roles.PSObject.Properties.Name -contains 'spec')) {
+            $resolvedRole = 'spec'
+        }
+        else {
+            throw [System.ArgumentException]::new("Role '$Role' (resolved: '$resolvedRole') is not defined in orchestrator.json agents.roles.")
+        }
     }
 
     $candidates = [System.Collections.Generic.List[object]]::new()

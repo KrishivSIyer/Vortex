@@ -2,13 +2,46 @@ BeforeAll {
     $projectRoot = Split-Path -Path $PSScriptRoot -Parent
     $manifestPath = Join-Path -Path $projectRoot -ChildPath 'src\JarvisOps.psd1'
     Import-Module -Name $manifestPath -Force
-    $script:Config = Get-OrchConfig -Path (Join-Path -Path $projectRoot -ChildPath 'orchestrator.json')
+    $script:Config = [PSCustomObject]@{
+        general = [PSCustomObject]@{
+            default_mode              = 'gated'
+            max_retries_per_milestone = 3
+            max_parallel_tasks        = 3
+            worktree_root             = '../.worktrees'
+        }
+        agents = [PSCustomObject]@{
+            profiles = [PSCustomObject]@{
+                agy = [PSCustomObject]@{
+                    command         = 'agy'
+                    sandbox_capable = $true
+                    tier            = 'primary'
+                }
+                opencode = [PSCustomObject]@{
+                    command         = 'opencode'
+                    sandbox_capable = $false
+                    tier            = 'secondary'
+                }
+                ollama_local = [PSCustomObject]@{
+                    command         = 'ollama'
+                    model           = 'qwen2.5-coder:7b'
+                    sandbox_capable = $true
+                    tier            = 'fallback'
+                }
+            }
+            roles = [PSCustomObject]@{
+                spec    = @('agy', 'opencode', 'ollama_local')
+                planner = @('agy', 'opencode', 'ollama_local')
+                builder = @('agy', 'opencode', 'ollama_local')
+                critic  = @('opencode', 'ollama_local', 'agy')
+            }
+        }
+    }
 }
 
 Describe 'Phase 5 Role Resolution & Prompt Templates' {
     It 'resolves role aliases to canonical orchestrator roles' -TestCases @(
         @{ InputRole = 'spec'; Expected = 'spec' }
-        @{ InputRole = 'triage'; Expected = 'spec' }
+        @{ InputRole = 'triage'; Expected = 'triage' }
         @{ InputRole = 'plan'; Expected = 'planner' }
         @{ InputRole = 'planner'; Expected = 'planner' }
         @{ InputRole = 'build'; Expected = 'builder' }

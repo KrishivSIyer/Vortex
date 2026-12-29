@@ -27,6 +27,7 @@
         'Invoke-OrchBudgetEnforce'
         'Test-AgentRateLimitError'
         'Get-AgentPromptTemplate'
+        'Invoke-OpenAIAgentEndpoint'
         'Invoke-AgentCli'
         'Resolve-OrchRoleName'
         'Get-OrchRoleCandidate'
