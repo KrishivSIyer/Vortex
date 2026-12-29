@@ -36,6 +36,11 @@ $publicFunctions = @(
     'Get-OrchChangedFiles'
     'Get-OrchCompactDiff'
     'Test-OrchSafety'
+    'Get-OrchRepoMap'
+    'Invoke-OrchLogTrim'
+    'Get-OrchTokenEstimate'
+    'New-OrchCompressionReport'
+    'Invoke-OrchBudgetEnforce'
 ) | Where-Object { Get-Command -Name $_ -ErrorAction SilentlyContinue }
 
 if ($publicFunctions) {

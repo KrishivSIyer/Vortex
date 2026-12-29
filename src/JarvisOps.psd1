@@ -20,6 +20,11 @@
         'Get-OrchChangedFiles'
         'Get-OrchCompactDiff'
         'Test-OrchSafety'
+        'Get-OrchRepoMap'
+        'Invoke-OrchLogTrim'
+        'Get-OrchTokenEstimate'
+        'New-OrchCompressionReport'
+        'Invoke-OrchBudgetEnforce'
     )
     CmdletsToExport   = @()
     VariablesToExport = @()
