@@ -10,6 +10,15 @@
     FunctionsToExport = @(
         'Get-OrchConfig'
         'Test-OrchConfig'
+        'Initialize-RunState'
+        'Get-RunState'
+        'Update-RunState'
+        'New-OrchWorktree'
+        'Remove-OrchWorktree'
+        'New-OrchCheckpoint'
+        'Invoke-OrchRollback'
+        'Get-OrchChangedFiles'
+        'Get-OrchCompactDiff'
     )
     CmdletsToExport   = @()
     VariablesToExport = @()

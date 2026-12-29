@@ -26,6 +26,15 @@ foreach ($dir in $subDirs) {
 $publicFunctions = @(
     'Get-OrchConfig'
     'Test-OrchConfig'
+    'Initialize-RunState'
+    'Get-RunState'
+    'Update-RunState'
+    'New-OrchWorktree'
+    'Remove-OrchWorktree'
+    'New-OrchCheckpoint'
+    'Invoke-OrchRollback'
+    'Get-OrchChangedFiles'
+    'Get-OrchCompactDiff'
 ) | Where-Object { Get-Command -Name $_ -ErrorAction SilentlyContinue }
 
 if ($publicFunctions) {
