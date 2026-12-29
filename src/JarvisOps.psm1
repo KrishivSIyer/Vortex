@@ -35,6 +35,7 @@ $publicFunctions = @(
     'Invoke-OrchRollback'
     'Get-OrchChangedFiles'
     'Get-OrchCompactDiff'
+    'Test-OrchSafety'
 ) | Where-Object { Get-Command -Name $_ -ErrorAction SilentlyContinue }
 
 if ($publicFunctions) {

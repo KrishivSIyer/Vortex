@@ -19,6 +19,7 @@
         'Invoke-OrchRollback'
         'Get-OrchChangedFiles'
         'Get-OrchCompactDiff'
+        'Test-OrchSafety'
     )
     CmdletsToExport   = @()
     VariablesToExport = @()
