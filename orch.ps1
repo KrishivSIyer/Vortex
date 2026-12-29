@@ -36,6 +36,7 @@ function Show-OrchUsage {
 JARVIS-Ops V2 (v$script:Version) - 100% PowerShell AI Coding Orchestrator
 
 Usage:
+  .\orch.ps1 task <id> [--mode guided|gated|auto] [--mock] [--config <path>]
   .\orch.ps1 run <ids> [--mode guided|gated|auto] [--mock] [--config <path>]
   .\orch.ps1 verify [--config <path>]
   .\orch.ps1 status [--config <path>]
@@ -43,10 +44,11 @@ Usage:
   .\orch.ps1 help
 
 Commands:
-  run      Queue one or more task/issue IDs (comma-separated) [Phase 1 stub]
-  verify   Run change-aware verification checks [Phase 1 stub]
+  task     Run the full 9-stage pipeline for a single task/issue ID
+  run      Run one or more task/issue IDs in parallel isolated worktrees
+  verify   Run change-aware verification checks on the current repository
   status   Show orchestrator version and active orchestrator.json summary
-  clean    Remove .runs/ and temporary worktree artifacts [Phase 1 stub]
+  clean    Remove .runs/ and temporary artifacts
   help     Display this help message
 "@
 }
@@ -140,6 +142,23 @@ function Invoke-OrchCommand {
                 "TTS           : enabled=$($cfg.tts.enabled), backend=$($cfg.tts.backend), sapi_fallback=$($cfg.tts.fallback_to_windows_sapi)"
             )
         }
+        'task' {
+            if ($options.Ids.Count -eq 0) {
+                throw "No task ID provided. Example: .\orch.ps1 task 12 --mode gated --mock"
+            }
+            $effectiveMode = if ($options.Mode) { $options.Mode } else { $cfg.general.default_mode }
+            if ($effectiveMode -notin @('guided', 'gated', 'auto')) {
+                throw "Invalid mode '$effectiveMode'. Must be one of: guided, gated, auto."
+            }
+            $res = Invoke-OrchTaskPipeline `
+                -TaskId $options.Ids[0] `
+                -RequestedMode $effectiveMode `
+                -Config $cfg `
+                -RepoRoot $PSScriptRoot `
+                -Mock:$options.Mock `
+                -Force
+            "[JARVIS-Ops V2 v$script:Version] Task $($res.TaskId) finished: Status=$($res.Status), Mode=$($res.Mode), TokensSaved=$($res.TokensSavedPct)%, PR=$($res.PrUrl)"
+        }
         'run' {
             if ($options.Ids.Count -eq 0) {
                 throw "No task IDs provided. Example: .\orch.ps1 run 12,15 --mode gated"
@@ -150,10 +169,16 @@ function Invoke-OrchCommand {
             }
             $mockLabel = if ($options.Mock) { ' (mock)' } else { '' }
             $idList = $options.Ids -join ', '
-            @(
-                "[JARVIS-Ops V2 v$script:Version] Queued task(s) [$idList] in '$effectiveMode' mode$mockLabel."
-                "Phase 1 scaffold active: worktree herding, safety/trust gates, planning, build, critic, and PR flow are wired in Phases 2-8."
-            )
+            "[JARVIS-Ops V2 v$script:Version] Dispatching task(s) [$idList] in '$effectiveMode' mode$mockLabel..."
+            $herdResults = @(Start-OrchHerd `
+                    -TaskIds $options.Ids.ToArray() `
+                    -Mode $effectiveMode `
+                    -Config $cfg `
+                    -RepoRoot $PSScriptRoot `
+                    -Mock:$options.Mock `
+                    -Force)
+            $table = $herdResults | Select-Object TaskId, Mode, Phase, Milestone, TokensSavedPct, Status, PrUrl | Format-Table -AutoSize | Out-String
+            $table.TrimEnd()
         }
         'verify' {
             $verifyRes = Invoke-OrchVerifyGate -WorktreePath $PSScriptRoot -Config $cfg -RequestedMode $cfg.general.default_mode

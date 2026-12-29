@@ -55,6 +55,10 @@ $publicFunctions = @(
     'Get-JarvisFfmpegArg'
     'Get-JarvisTtsBackend'
     'Send-JarvisAlert'
+    'Get-OrchGitHubIssue'
+    'Publish-OrchPullRequest'
+    'Invoke-OrchTaskPipeline'
+    'Start-OrchHerd'
 ) | Where-Object { Get-Command -Name $_ -ErrorAction SilentlyContinue }
 
 if ($publicFunctions) {
