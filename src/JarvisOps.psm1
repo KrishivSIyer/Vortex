@@ -41,6 +41,12 @@ $publicFunctions = @(
     'Get-OrchTokenEstimate'
     'New-OrchCompressionReport'
     'Invoke-OrchBudgetEnforce'
+    'Test-AgentRateLimitError'
+    'Get-AgentPromptTemplate'
+    'Invoke-AgentCli'
+    'Resolve-OrchRoleName'
+    'Get-OrchRoleCandidate'
+    'Invoke-AgentRole'
 ) | Where-Object { Get-Command -Name $_ -ErrorAction SilentlyContinue }
 
 if ($publicFunctions) {
