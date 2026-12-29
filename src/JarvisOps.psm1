@@ -47,6 +47,9 @@ $publicFunctions = @(
     'Resolve-OrchRoleName'
     'Get-OrchRoleCandidate'
     'Invoke-AgentRole'
+    'Invoke-OrchVerifyGate'
+    'Invoke-CriticReview'
+    'Invoke-VerifyAndCriticLoop'
 ) | Where-Object { Get-Command -Name $_ -ErrorAction SilentlyContinue }
 
 if ($publicFunctions) {

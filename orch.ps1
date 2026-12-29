@@ -156,10 +156,19 @@ function Invoke-OrchCommand {
             )
         }
         'verify' {
+            $verifyRes = Invoke-OrchVerifyGate -WorktreePath $PSScriptRoot -Config $cfg -RequestedMode $cfg.general.default_mode
+            $checksLabel = if ($verifyRes.ChecksRun.Count -gt 0) { $verifyRes.ChecksRun -join ', ' } else { 'none' }
+            $skippedLabel = if ($verifyRes.ChecksSkipped.Count -gt 0) { $verifyRes.ChecksSkipped -join '; ' } else { 'none' }
+            $statusLabel = if ($verifyRes.Passed) { 'PASSED' } else { "FAILED ($($verifyRes.FailureCount) issue(s))" }
             @(
-                "[JARVIS-Ops V2 v$script:Version] Verification gate stub."
-                "Phase 6 will wire change-aware PSScriptAnalyzer, Pester, post-build safety audit, and critic review here."
+                "[JARVIS-Ops V2 v$script:Version] Verify gate: $statusLabel"
+                "Checks run     : $checksLabel"
+                "Checks skipped : $skippedLabel"
+                "Safety mode    : $($verifyRes.SafetyDecision.EffectiveMode) (downgraded=$($verifyRes.SafetyDecision.Downgraded))"
             )
+            if (-not $verifyRes.Passed -and -not [string]::IsNullOrWhiteSpace($verifyRes.SlashedErrors)) {
+                $verifyRes.SlashedErrors
+            }
         }
         'clean' {
             $runsPath = Join-Path -Path $PSScriptRoot -ChildPath '.runs'
