@@ -81,6 +81,12 @@ function Invoke-OrchTaskPipeline {
         [string]$WorktreeRoot,
 
         [Parameter()]
+        [string]$PromptText = '',
+
+        [Parameter()]
+        [switch]$SkipGitHub,
+
+        [Parameter()]
         [switch]$Mock,
 
         [Parameter()]
@@ -106,6 +112,7 @@ function Invoke-OrchTaskPipeline {
         $null = New-Item -Path $taskDir -ItemType Directory -Force
     }
 
+    $isLocalPrompt = (-not [string]::IsNullOrWhiteSpace($PromptText)) -or $SkipGitHub.IsPresent
     $createdWorktree = $false
     $branchName = "orch/task-$TaskId"
     $worktreePath = ''
@@ -117,7 +124,24 @@ function Invoke-OrchTaskPipeline {
 
     try {
         # 1. Intake
-        $issue = Get-OrchGitHubIssue -TaskId $TaskId -Mock:$Mock
+        $issue = if ($isLocalPrompt) {
+            $firstLine = ($PromptText -split '\r?\n' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -First 1)
+            if ([string]::IsNullOrWhiteSpace($firstLine)) {
+                $firstLine = "Local task $TaskId"
+            }
+            $localTitle = if ($firstLine.Length -gt 72) { $firstLine.Substring(0, 72).Trim() } else { $firstLine.Trim() }
+            [PSCustomObject]@{
+                Number   = $TaskId
+                Title    = $localTitle
+                Body     = $PromptText
+                Labels   = @('local')
+                Text     = "$localTitle`n`n$PromptText`nLabels: local"
+                UsedMock = $Mock.IsPresent
+            }
+        }
+        else {
+            Get-OrchGitHubIssue -TaskId $TaskId -Mock:$Mock
+        }
 
         # 2. Isolated Git Worktree
         $resolvedWtRoot = if ([System.IO.Path]::IsPathRooted($WorktreeRoot)) {
@@ -185,7 +209,7 @@ function Invoke-OrchTaskPipeline {
 
         # 5. Spec Generation (+ alert)
         $specPrompt = "$(Get-AgentPromptTemplate -Role 'spec')`n`n## Issue`n$($issue.Text)`n`n## Repo Map`n$($budgetedSpecCtx.Text)"
-        $specRes = Invoke-AgentRole -Config $Config -Role 'spec' -Prompt $specPrompt -Mode $effectiveMode -Mock:$Mock
+        $specRes = Invoke-AgentRole -Config $Config -Role 'spec' -Prompt $specPrompt -Mode $effectiveMode -WorkingDirectory $worktreePath -Mock:$Mock
         $failoverTotal += $specRes.FailoverCount
         $specPath = Join-Path -Path $taskDir -ChildPath 'SPEC.md'
         Set-Content -Path $specPath -Value $specRes.Output -Encoding UTF8
@@ -193,7 +217,7 @@ function Invoke-OrchTaskPipeline {
         # 6. Plan Generation (+ alert)
         $null = Update-RunState -TaskId $TaskId -Phase 'PLAN' -RunsRoot $RunsRoot
         $planPrompt = "$(Get-AgentPromptTemplate -Role 'planner')`n`n## SPEC.md`n$($specRes.Output)"
-        $planRes = Invoke-AgentRole -Config $Config -Role 'planner' -Prompt $planPrompt -Mode $effectiveMode -Mock:$Mock
+        $planRes = Invoke-AgentRole -Config $Config -Role 'planner' -Prompt $planPrompt -Mode $effectiveMode -WorkingDirectory $worktreePath -Mock:$Mock
         $failoverTotal += $planRes.FailoverCount
         $planPath = Join-Path -Path $taskDir -ChildPath 'PLAN.md'
         Set-Content -Path $planPath -Value $planRes.Output -Encoding UTF8
@@ -202,7 +226,7 @@ function Invoke-OrchTaskPipeline {
         # 7. Milestone Build + Adversarial Critic & Verify Gate
         $null = Update-RunState -TaskId $TaskId -Phase 'BUILD' -CurrentMilestone 'M1' -RunsRoot $RunsRoot
         $buildPrompt = "$(Get-AgentPromptTemplate -Role 'builder')`n`n## PLAN.md`n$($planRes.Output)"
-        $buildRes = Invoke-AgentRole -Config $Config -Role 'builder' -Prompt $buildPrompt -Mode $effectiveMode -Mock:$Mock
+        $buildRes = Invoke-AgentRole -Config $Config -Role 'builder' -Prompt $buildPrompt -Mode $effectiveMode -WorkingDirectory $worktreePath -Mock:$Mock
         $selectedProfile = $buildRes.SelectedProfile
         $failoverTotal += $buildRes.FailoverCount
 
@@ -279,24 +303,36 @@ function Invoke-OrchTaskPipeline {
         $metricsPath = Join-Path -Path $taskDir -ChildPath 'metrics.json'
         Set-Content -Path $metricsPath -Value ($metrics | ConvertTo-Json -Depth 6) -Encoding UTF8
 
-        # 9. PR Creation + TTS Alert
-        $pr = Publish-OrchPullRequest `
-            -TaskId $TaskId `
-            -WorktreePath $worktreePath `
-            -Title $issue.Title `
-            -BodyPath $handoffPath `
-            -BranchName $branchName `
-            -Mock:$Mock
+        # 9. PR Creation (skipped for local --prompt runs) + TTS Alert
+        $pr = if ($isLocalPrompt) {
+            [PSCustomObject]@{
+                Created    = $false
+                Url        = "local://$branchName"
+                Title      = $issue.Title
+                BranchName = $branchName
+                UsedMock   = $Mock.IsPresent
+            }
+        }
+        else {
+            Publish-OrchPullRequest `
+                -TaskId $TaskId `
+                -WorktreePath $worktreePath `
+                -Title $issue.Title `
+                -BodyPath $handoffPath `
+                -BranchName $branchName `
+                -Mock:$Mock
+        }
 
         $null = Update-RunState -TaskId $TaskId -Phase $status -RunsRoot $RunsRoot
         if ($loopRes.Passed) {
-            $null = Send-JarvisAlert -EventName 'pr_ready' -Message "Pull request ready for task $TaskId." -Config $Config -Mock:$Mock
+            $readyMsg = if ($isLocalPrompt) { "Local branch $branchName ready for task $TaskId." } else { "Pull request ready for task $TaskId." }
+            $null = Send-JarvisAlert -EventName 'pr_ready' -Message $readyMsg -Config $Config -Mock:$Mock
         }
         else {
             $null = Send-JarvisAlert -EventName 'verify_failed' -Message "Verification failed for task $TaskId." -Config $Config -Mock:$Mock
         }
 
-        if ($createdWorktree -and $Mock -and -not $SkipWorktreeCleanup) {
+        if ($createdWorktree -and $Mock -and -not $SkipWorktreeCleanup -and -not $isLocalPrompt) {
             Remove-OrchWorktree -TaskId $TaskId -RepoRoot $RepoRoot -WorktreeRoot $WorktreeRoot -DeleteBranch -Force
         }
 
@@ -312,6 +348,9 @@ function Invoke-OrchTaskPipeline {
             BranchName     = $branchName
             HandoffPath    = $handoffPath
             MetricsPath    = $metricsPath
+            IsLocalPrompt  = $isLocalPrompt
+            SkippedGitHub  = $isLocalPrompt
+            RepoRoot       = $RepoRoot
             Error          = ''
         }
     }

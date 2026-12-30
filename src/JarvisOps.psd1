@@ -13,6 +13,7 @@
         'Initialize-RunState'
         'Get-RunState'
         'Update-RunState'
+        'Initialize-OrchTargetRepo'
         'New-OrchWorktree'
         'Remove-OrchWorktree'
         'New-OrchCheckpoint'

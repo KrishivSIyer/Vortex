@@ -354,12 +354,23 @@ function Invoke-AgentCli {
             DurationMs     = 0
         }
     }
+$promptFlag = if ($AgentProfile.PSObject.Properties.Name -contains 'prompt_flag' -and -not [string]::IsNullOrWhiteSpace([string]$AgentProfile.prompt_flag)) {
+        [string]$AgentProfile.prompt_flag
+    }
+    else { '' }
 
     $psi = [System.Diagnostics.ProcessStartInfo]::new()
     $psi.FileName = $command
-    $psi.Arguments = ($cliArgs | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } }) -join ' '
+    if (-not [string]::IsNullOrWhiteSpace($promptFlag)) {
+        foreach ($a in $cliArgs) { $psi.ArgumentList.Add($a) }
+        $psi.ArgumentList.Add($promptFlag)
+        $psi.ArgumentList.Add($Prompt)
+    }
+    else {
+        $psi.Arguments = ($cliArgs | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } }) -join ' '
+    }
     $psi.WorkingDirectory = $WorkingDirectory
-    $psi.RedirectStandardInput = $true
+    $psi.RedirectStandardInput = [string]::IsNullOrWhiteSpace($promptFlag)
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
     $psi.UseShellExecute = $false
@@ -370,8 +381,10 @@ function Invoke-AgentCli {
 
     try {
         $null = $proc.Start()
-        $proc.StandardInput.Write($Prompt)
-        $proc.StandardInput.Close()
+        if ([string]::IsNullOrWhiteSpace($promptFlag)) {
+            $proc.StandardInput.Write($Prompt)
+            $proc.StandardInput.Close()
+        }
 
         $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
         $stderrTask = $proc.StandardError.ReadToEndAsync()

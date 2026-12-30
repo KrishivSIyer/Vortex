@@ -1,0 +1,734 @@
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const DEFAULT_REPO_ROOT = path.resolve(__dirname, '..');
+const DEFAULT_HOST = '127.0.0.1';
+const DEFAULT_PORT = Number(process.env.VORTEX_WEB_PORT || 8080);
+const DEFAULT_OLLAMA_ENDPOINT = 'http://127.0.0.1:11434/v1/chat/completions';
+const DEFAULT_OLLAMA_MODEL = 'qwen3.5-4b-64k';
+const MAX_BODY_BYTES = 64 * 1024;
+const MAX_PROMPT_LENGTH = 4000;
+const MAX_REPO_LENGTH = 500;
+const VALID_MODES = new Set(['gated', 'auto', 'guided']);
+const VALID_ISSUE_PATTERN = /^\d+(?:\s*,\s*\d+)*$/;
+const SUGGESTED_RUN_PATTERN = /orch\.ps1\s+run\s+(\d+(?:\s*,\s*\d+)*)/i;
+const SUGGESTED_PROMPT_PATTERN = /orch\.ps1\s+run\s+--prompt\s+(?:"([^"]+)"|'([^']+)')/i;
+const APPROVAL_PROMPT_PATTERN = /(awaiting approval|approve\?|proceed\?|\[y\/n\]|\(y\/n\)|enter y\/n|type y to approve)/i;
+
+const STATIC_FILES = new Map([
+  ['/', { file: 'index.html', contentType: 'text/html; charset=utf-8' }],
+  ['/index.html', { file: 'index.html', contentType: 'text/html; charset=utf-8' }],
+  ['/style.css', { file: 'style.css', contentType: 'text/css; charset=utf-8' }],
+  ['/app.js', { file: 'app.js', contentType: 'application/javascript; charset=utf-8' }],
+]);
+
+const VORTEX_SYSTEM_PROMPT = [
+  'You are Hermes, the concise local intake assistant for Vortex (jarvis-ops).',
+  'Help the operator scope coding tasks and decide whether to dispatch GitHub issue IDs or a local prompt.',
+  'When the user asks to start or run GitHub issues, recommend: .\\orch.ps1 run <id1,id2> --mode gated',
+  'When the user asks to build or change something locally without GitHub issues, recommend: .\\orch.ps1 run --prompt "<concise task>" --mode gated',
+  'Keep answers short, practical, and focused on engineering execution.',
+].join(' ');
+
+export function validateIssueList(raw) {
+  if (typeof raw !== 'string') {
+    return null;
+  }
+  const trimmed = raw.trim();
+  if (!trimmed || !VALID_ISSUE_PATTERN.test(trimmed)) {
+    return null;
+  }
+  return trimmed
+    .split(',')
+    .map((part) => part.trim())
+    .join(',');
+}
+
+export function validatePrompt(raw) {
+  if (typeof raw !== 'string') {
+    return null;
+  }
+  if (raw.includes('\0')) {
+    return null;
+  }
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > MAX_PROMPT_LENGTH) {
+    return null;
+  }
+  return trimmed;
+}
+
+export function validateRepoPath(raw) {
+  if (raw === undefined || raw === null) {
+    return '';
+  }
+  if (typeof raw !== 'string' || raw.includes('\0')) {
+    return null;
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length > MAX_REPO_LENGTH) {
+    return null;
+  }
+  return trimmed;
+}
+
+export function extractSuggestedIssues(text) {
+  if (typeof text !== 'string') {
+    return null;
+  }
+  const match = text.match(SUGGESTED_RUN_PATTERN);
+  if (!match) {
+    return null;
+  }
+  return validateIssueList(match[1]);
+}
+
+export function extractSuggestedPrompt(text) {
+  if (typeof text !== 'string') {
+    return null;
+  }
+  const match = text.match(SUGGESTED_PROMPT_PATTERN);
+  if (!match) {
+    return null;
+  }
+  return validatePrompt(match[1] ?? match[2] ?? '');
+}
+
+function detectStage(line) {
+  const lower = line.toLowerCase();
+  if (APPROVAL_PROMPT_PATTERN.test(line)) {
+    return 'approval';
+  }
+  if (/\btriage\b/.test(lower)) return 'triage';
+  if (/\bspec\b/.test(lower)) return 'spec';
+  if (/\bplan(ner|ning)?\b/.test(lower)) return 'plan';
+  if (/\bbuilder\b|\bbuild phase\b|\bimplementing\b/.test(lower)) return 'builder';
+  if (/\bverify\b|\bverification\b|\bpester\b|\bscriptanalyzer\b/.test(lower)) return 'verify';
+  if (/\bcritic\b|\breview\b/.test(lower)) return 'critic';
+  if (/\bpr created\b|\bpull request\b|\bfinished\b|\bcomplete(d)?\b/.test(lower)) return 'done';
+  if (/\berror\b|\bfailed\b|\bexception\b/.test(lower)) return 'error';
+  return null;
+}
+
+function parsePreflightOutput(rawOutput) {
+  const lines = rawOutput.split(/\r?\n/);
+  const checks = [];
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+
+    const match = line.match(/^\[(OK|MISSING|FAIL|SKIP|INFO)\]\s*(.+)$/i);
+    if (!match) continue;
+
+    const status = match[1].toLowerCase();
+    const message = match[2].trim();
+    const arrowIndex = message.indexOf('->');
+    const colonIndex = message.indexOf(':');
+    let label = message;
+    let detail = '';
+
+    if (arrowIndex !== -1) {
+      label = message.slice(0, arrowIndex).trim();
+      detail = message.slice(arrowIndex + 2).trim();
+    } else if (colonIndex !== -1) {
+      label = message.slice(0, colonIndex).trim();
+      detail = message.slice(colonIndex + 1).trim();
+    }
+
+    checks.push({ status, label, detail, raw: line });
+  }
+
+  return checks;
+}
+
+function readOrchestratorConfig(repoRoot) {
+  const configPath = path.join(repoRoot, 'orchestrator.json');
+  const raw = fs.readFileSync(configPath, 'utf8');
+  return JSON.parse(raw);
+}
+
+function listWorktrees(repoRoot, config) {
+  const candidateDirs = [path.join(repoRoot, '.worktrees')];
+  const configuredRoot = config?.general?.worktree_root;
+  if (typeof configuredRoot === 'string' && configuredRoot.trim()) {
+    const resolved = path.resolve(repoRoot, configuredRoot);
+    if (!candidateDirs.includes(resolved)) {
+      candidateDirs.push(resolved);
+    }
+  }
+
+  for (const dir of candidateDirs) {
+    if (!fs.existsSync(dir)) continue;
+    try {
+      const entries = fs.readdirSync(dir, { withFileTypes: true });
+      return entries
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => entry.name)
+        .sort();
+    } catch {
+      return [];
+    }
+  }
+
+  return [];
+}
+
+function buildHealthPayload(repoRoot, state) {
+  const config = readOrchestratorConfig(repoRoot);
+  const profiles = config?.agents?.profiles ?? {};
+  const roles = config?.agents?.roles ?? {};
+
+  const roleMap = {};
+  for (const [role, assigned] of Object.entries(roles)) {
+    if (!Array.isArray(assigned)) continue;
+    for (const profileName of assigned) {
+      if (!roleMap[profileName]) roleMap[profileName] = [];
+      roleMap[profileName].push(role);
+    }
+  }
+
+  const agents = {};
+  for (const name of ['ollama_local', 'agy_cli', 'opencode_cli']) {
+    if (profiles[name]) {
+      agents[name] = {
+        ...profiles[name],
+        roles: roleMap[name] ?? [],
+      };
+    }
+  }
+
+  for (const [name, profile] of Object.entries(profiles)) {
+    if (!agents[name]) {
+      agents[name] = {
+        ...profile,
+        roles: roleMap[name] ?? [],
+      };
+    }
+  }
+
+  return {
+    status: 'ok',
+    state: state.runState,
+    activeStage: state.activeStage,
+    activeIssues: state.activeIssues,
+    activeMode: state.activeMode,
+    defaultMode: config?.general?.default_mode ?? 'gated',
+    ttsPreset: config?.tts?.voice_preset ?? 'ultron',
+    ollamaModel: profiles?.ollama_local?.model ?? DEFAULT_OLLAMA_MODEL,
+    agents,
+    roles,
+    worktrees: listWorktrees(repoRoot, config),
+  };
+}
+
+function sendJson(res, statusCode, payload) {
+  const body = JSON.stringify(payload);
+  res.writeHead(statusCode, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+  });
+  res.end(body);
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    let bytes = 0;
+    const chunks = [];
+
+    req.on('data', (chunk) => {
+      bytes += chunk.length;
+      if (bytes > MAX_BODY_BYTES) {
+        reject(new Error('PAYLOAD_TOO_LARGE'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+
+    req.on('end', () => {
+      if (chunks.length === 0) {
+        resolve({});
+        return;
+      }
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      } catch {
+        reject(new Error('INVALID_JSON'));
+      }
+    });
+
+    req.on('error', reject);
+  });
+}
+
+function writeSseEvent(res, eventName, data) {
+  res.write(`event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`);
+}
+
+export function createServer(options = {}) {
+  const repoRoot = path.resolve(options.repoRoot ?? DEFAULT_REPO_ROOT);
+  const publicDir = path.join(repoRoot, 'web', 'public');
+  const spawnFn = options.spawnFn ?? spawn;
+  const fetchFn = options.fetchFn ?? globalThis.fetch;
+
+  const state = {
+    runState: 'idle',
+    activeStage: null,
+    activeIssues: null,
+    activeMode: null,
+    activeChild: null,
+    clients: new Set(),
+  };
+
+  function broadcast(eventName, payload) {
+    for (const clientRes of state.clients) {
+      try {
+        writeSseEvent(clientRes, eventName, payload);
+      } catch {
+        state.clients.delete(clientRes);
+      }
+    }
+  }
+
+  function broadcastStatus(extra = {}) {
+    broadcast('status', {
+      state: state.runState,
+      activeStage: state.activeStage,
+      activeIssues: state.activeIssues,
+      activeMode: state.activeMode,
+      ...extra,
+    });
+  }
+
+  function attachLineProcessor(stream, streamName) {
+    if (!stream) return;
+    let buffer = '';
+
+    const handleLine = (rawLine) => {
+      const line = rawLine.replace(/\r$/, '');
+      if (!line) return;
+      const timestamp = new Date().toISOString();
+      broadcast('log', { stream: streamName, line, timestamp });
+
+      const detected = detectStage(line);
+      if (detected) {
+        state.activeStage = detected;
+        broadcast('stage', { stage: detected, line, timestamp });
+        if (detected === 'approval' && state.runState === 'running') {
+          state.runState = 'awaiting_approval';
+          broadcastStatus();
+        }
+      }
+    };
+
+    stream.on('data', (chunk) => {
+      buffer += chunk.toString('utf8');
+      const lines = buffer.split('\n');
+      buffer = lines.pop() ?? '';
+      for (const line of lines) {
+        handleLine(line);
+      }
+    });
+
+    stream.on('end', () => {
+      if (buffer.trim()) {
+        handleLine(buffer);
+      }
+      buffer = '';
+    });
+  }
+
+  const keepAliveTimer = setInterval(() => {
+    for (const clientRes of state.clients) {
+      try {
+        clientRes.write(': keepalive\n\n');
+      } catch {
+        state.clients.delete(clientRes);
+      }
+    }
+  }, 15000);
+  keepAliveTimer.unref();
+
+  const server = http.createServer(async (req, res) => {
+    const reqUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const pathname = reqUrl.pathname;
+    const method = (req.method ?? 'GET').toUpperCase();
+
+    try {
+      if (method === 'GET' && STATIC_FILES.has(pathname)) {
+        const asset = STATIC_FILES.get(pathname);
+        const filePath = path.join(publicDir, asset.file);
+        if (!filePath.startsWith(publicDir) || !fs.existsSync(filePath)) {
+          sendJson(res, 404, { error: 'Asset not found.' });
+          return;
+        }
+        const content = fs.readFileSync(filePath);
+        res.writeHead(200, {
+          'Content-Type': asset.contentType,
+          'Cache-Control': 'no-cache',
+        });
+        res.end(content);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/health') {
+        const payload = buildHealthPayload(repoRoot, state);
+        sendJson(res, 200, payload);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/preflight') {
+        const scriptPath = path.join(repoRoot, 'scripts', 'Test-StackWiring.ps1');
+        const child = spawnFn('pwsh', ['-NoProfile', '-File', scriptPath], {
+          cwd: repoRoot,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+
+        let stdout = '';
+        let stderr = '';
+        if (child.stdout) {
+          child.stdout.on('data', (chunk) => {
+            stdout += chunk.toString('utf8');
+          });
+        }
+        if (child.stderr) {
+          child.stderr.on('data', (chunk) => {
+            stderr += chunk.toString('utf8');
+          });
+        }
+
+        child.on('error', (err) => {
+          sendJson(res, 500, {
+            ok: false,
+            error: `Failed to execute preflight script: ${err.message}`,
+            checks: [],
+          });
+        });
+
+        child.on('close', (code) => {
+          const combined = [stdout, stderr].filter(Boolean).join('\n');
+          const checks = parsePreflightOutput(combined);
+          sendJson(res, 200, {
+            ok: code === 0,
+            exitCode: code ?? -1,
+            checks,
+            rawOutput: combined.trim(),
+          });
+        });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/stream') {
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache, no-transform',
+          Connection: 'keep-alive',
+        });
+        res.flushHeaders?.();
+        state.clients.add(res);
+        writeSseEvent(res, 'status', {
+          state: state.runState,
+          activeStage: state.activeStage,
+          activeIssues: state.activeIssues,
+          activeMode: state.activeMode,
+        });
+        req.on('close', () => {
+          state.clients.delete(res);
+        });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/run') {
+        if (state.runState !== 'idle' || state.activeChild) {
+          sendJson(res, 409, { error: 'A Vortex run is already active.' });
+          return;
+        }
+
+        const body = await readJsonBody(req);
+        const hasIssuesField = body?.issues !== undefined && body?.issues !== null && String(body.issues).trim() !== '';
+        const hasPromptField = body?.prompt !== undefined && body?.prompt !== null && String(body.prompt).trim() !== '';
+
+        if (hasIssuesField && hasPromptField) {
+          sendJson(res, 400, {
+            error: 'Provide either "issues" or "prompt", not both.',
+          });
+          return;
+        }
+        if (!hasIssuesField && !hasPromptField) {
+          sendJson(res, 400, {
+            error: 'Provide either comma-separated integer "issues" (e.g. "14,18") or a local "prompt" string.',
+          });
+          return;
+        }
+
+        const normalizedIssues = hasIssuesField ? validateIssueList(body?.issues) : null;
+        if (hasIssuesField && !normalizedIssues) {
+          sendJson(res, 400, {
+            error: 'Invalid issues parameter. Provide comma-separated integer IDs only (e.g. "14,18").',
+          });
+          return;
+        }
+
+        const normalizedPrompt = hasPromptField ? validatePrompt(body?.prompt) : null;
+        if (hasPromptField && !normalizedPrompt) {
+          sendJson(res, 400, {
+            error: `Invalid prompt parameter. Provide a non-empty string up to ${MAX_PROMPT_LENGTH} characters.`,
+          });
+          return;
+        }
+
+        const normalizedRepo = validateRepoPath(body?.repo);
+        if (normalizedRepo === null) {
+          sendJson(res, 400, {
+            error: `Invalid repo parameter. Provide a path string up to ${MAX_REPO_LENGTH} characters.`,
+          });
+          return;
+        }
+
+        const mode = typeof body?.mode === 'string' ? body.mode.trim().toLowerCase() : 'gated';
+        if (!VALID_MODES.has(mode)) {
+          sendJson(res, 400, { error: 'Invalid mode. Expected gated, auto, or guided.' });
+          return;
+        }
+
+        const mock = Boolean(body?.mock);
+        const orchPath = path.join(repoRoot, 'orch.ps1');
+        const args = ['-NoProfile', '-File', orchPath, 'run'];
+        if (hasPromptField) {
+          args.push('--prompt', normalizedPrompt);
+        } else {
+          args.push(normalizedIssues);
+        }
+        args.push('--mode', mode);
+        if (normalizedRepo) {
+          args.push('--repo', normalizedRepo);
+        }
+        if (mock) {
+          args.push('--mock');
+        }
+
+        const child = spawnFn('pwsh', args, {
+          cwd: repoRoot,
+          stdio: ['pipe', 'pipe', 'pipe'],
+        });
+
+        const runLabel = hasPromptField ? `prompt:${normalizedPrompt.slice(0, 48)}` : normalizedIssues;
+        state.activeChild = child;
+        state.runState = 'running';
+        state.activeStage = 'triage';
+        state.activeIssues = runLabel;
+        state.activeMode = mode;
+
+        const now = new Date().toISOString();
+        const cmdSummary = hasPromptField
+          ? `orch.ps1 run --prompt "${normalizedPrompt.slice(0, 80)}" --mode ${mode}${normalizedRepo ? ` --repo "${normalizedRepo}"` : ''}${mock ? ' --mock' : ''}`
+          : `orch.ps1 run ${normalizedIssues} --mode ${mode}${normalizedRepo ? ` --repo "${normalizedRepo}"` : ''}${mock ? ' --mock' : ''}`;
+        broadcast('log', {
+          stream: 'system',
+          line: `Started ${cmdSummary}`,
+          timestamp: now,
+        });
+        broadcast('stage', { stage: 'triage', line: 'Run initiated', timestamp: now });
+        broadcastStatus();
+
+        attachLineProcessor(child.stdout, 'stdout');
+        attachLineProcessor(child.stderr, 'stderr');
+
+        child.on('error', (err) => {
+          const ts = new Date().toISOString();
+          state.activeChild = null;
+          state.runState = 'idle';
+          state.activeStage = 'error';
+          broadcast('log', { stream: 'stderr', line: `Process error: ${err.message}`, timestamp: ts });
+          broadcast('stage', { stage: 'error', line: err.message, timestamp: ts });
+          broadcastStatus({ exitCode: -1 });
+        });
+
+        child.on('close', (code) => {
+          const ts = new Date().toISOString();
+          state.activeChild = null;
+          state.runState = 'idle';
+          const finalStage = code === 0 ? 'done' : 'error';
+          state.activeStage = finalStage;
+          broadcast('log', {
+            stream: 'system',
+            line: `Process exited with code ${code ?? -1}.`,
+            timestamp: ts,
+          });
+          broadcast('stage', { stage: finalStage, line: `Exit code ${code ?? -1}`, timestamp: ts });
+          broadcastStatus({ exitCode: code ?? -1 });
+        });
+
+        sendJson(res, 202, {
+          ok: true,
+          state: state.runState,
+          issues: normalizedIssues,
+          prompt: normalizedPrompt,
+          repo: normalizedRepo || null,
+          mode,
+          mock,
+        });
+        return;
+      }
+
+      if (method === 'POST' && (pathname === '/api/approve' || pathname === '/api/reject')) {
+        if (state.runState !== 'awaiting_approval' || !state.activeChild || !state.activeChild.stdin) {
+          sendJson(res, 409, { error: 'No active run is awaiting approval.' });
+          return;
+        }
+
+        const isApprove = pathname === '/api/approve';
+        state.activeChild.stdin.write(isApprove ? 'y\n' : 'n\n');
+        state.runState = 'running';
+        const ts = new Date().toISOString();
+        broadcast('log', {
+          stream: 'system',
+          line: isApprove ? 'Operator approved gated run (sent "y").' : 'Operator rejected gated run (sent "n").',
+          timestamp: ts,
+        });
+        if (isApprove) {
+          state.activeStage = 'builder';
+          broadcast('stage', { stage: 'builder', line: 'Approved by operator', timestamp: ts });
+        }
+        broadcastStatus();
+
+        sendJson(res, 200, {
+          ok: true,
+          decision: isApprove ? 'approve' : 'reject',
+          state: state.runState,
+        });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/stop') {
+        if (!state.activeChild) {
+          sendJson(res, 409, { error: 'No active run to stop.' });
+          return;
+        }
+        const child = state.activeChild;
+        try {
+          child.kill('SIGTERM');
+        } catch {
+          child.kill();
+        }
+        const ts = new Date().toISOString();
+        broadcast('log', {
+          stream: 'system',
+          line: 'Stop signal sent to active orch.ps1 process.',
+          timestamp: ts,
+        });
+        sendJson(res, 200, { ok: true, state: 'stopping' });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/chat') {
+        const body = await readJsonBody(req);
+        const rawMessages = Array.isArray(body?.messages) ? body.messages : null;
+        if (!rawMessages || rawMessages.length === 0) {
+          sendJson(res, 400, { error: 'messages must be a non-empty array.' });
+          return;
+        }
+
+        const sanitizedMessages = rawMessages
+          .filter((msg) => msg && typeof msg.role === 'string' && typeof msg.content === 'string')
+          .map((msg) => ({ role: msg.role, content: msg.content }));
+
+        if (sanitizedMessages.length === 0) {
+          sendJson(res, 400, { error: 'No valid chat messages supplied.' });
+          return;
+        }
+
+        const config = readOrchestratorConfig(repoRoot);
+        const model = config?.agents?.profiles?.ollama_local?.model ?? DEFAULT_OLLAMA_MODEL;
+        const endpoint = DEFAULT_OLLAMA_ENDPOINT;
+
+        if (typeof fetchFn !== 'function') {
+          sendJson(res, 502, { error: 'Fetch client is unavailable in this runtime.' });
+          return;
+        }
+
+        const upstreamRes = await fetchFn(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model,
+            messages: [{ role: 'system', content: VORTEX_SYSTEM_PROMPT }, ...sanitizedMessages],
+          }),
+        });
+
+        if (!upstreamRes.ok) {
+          const text = await upstreamRes.text().catch(() => '');
+          sendJson(res, 502, {
+            error: `Ollama returned HTTP ${upstreamRes.status}.`,
+            detail: text.slice(0, 300),
+          });
+          return;
+        }
+
+        const data = await upstreamRes.json();
+        const reply = data?.choices?.[0]?.message?.content ?? '';
+        const suggestedIssues = extractSuggestedIssues(reply);
+        const suggestedPrompt = extractSuggestedPrompt(reply);
+
+        sendJson(res, 200, {
+          reply,
+          model,
+          suggestedIssues,
+          suggestedPrompt,
+        });
+        return;
+      }
+
+      sendJson(res, 404, { error: `Route not found: ${method} ${pathname}` });
+    } catch (err) {
+      if (err?.message === 'PAYLOAD_TOO_LARGE') {
+        sendJson(res, 413, { error: 'Request payload too large.' });
+        return;
+      }
+      if (err?.message === 'INVALID_JSON') {
+        sendJson(res, 400, { error: 'Malformed JSON body.' });
+        return;
+      }
+      sendJson(res, 500, { error: err?.message ?? 'Internal server error.' });
+    }
+  });
+
+  server.on('close', () => {
+    clearInterval(keepAliveTimer);
+    for (const clientRes of state.clients) {
+      try {
+        clientRes.end();
+      } catch {
+        // ignore close errors
+      }
+    }
+    state.clients.clear();
+    if (state.activeChild) {
+      try {
+        state.activeChild.kill();
+      } catch {
+        // ignore kill errors
+      }
+      state.activeChild = null;
+    }
+  });
+
+  return server;
+}
+
+const isMainModule =
+  typeof process.argv[1] === 'string' &&
+  import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+
+if (isMainModule) {
+  const server = createServer({ repoRoot: DEFAULT_REPO_ROOT });
+  server.listen(DEFAULT_PORT, DEFAULT_HOST, () => {
+    console.log(`Vortex Mission Control listening at http://${DEFAULT_HOST}:${DEFAULT_PORT}`);
+  });
+}

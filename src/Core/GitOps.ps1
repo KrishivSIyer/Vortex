@@ -36,6 +36,63 @@ function Invoke-OrchGit {
     }
 }
 
+function Initialize-OrchTargetRepo {
+    <#
+    .SYNOPSIS
+        Ensures a target repository directory exists, is a Git repository, and has an initial HEAD commit
+        so isolated Git worktrees can be created from it.
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    [OutputType([PSCustomObject])]
+    param(
+        [Parameter(Mandatory)]
+        [ValidateNotNullOrEmpty()]
+        [string]$RepoPath
+    )
+
+    $resolvedPath = [System.IO.Path]::GetFullPath($RepoPath)
+    $initialized = $false
+    $createdCommit = $false
+
+    if (-not $PSCmdlet.ShouldProcess($resolvedPath, 'Ensure target Git repository is initialized with an initial commit')) {
+        return [PSCustomObject]@{
+            RepoPath      = $resolvedPath
+            Initialized   = $false
+            CreatedCommit = $false
+        }
+    }
+
+    if (-not (Test-Path -Path $resolvedPath -PathType Container)) {
+        $null = New-Item -Path $resolvedPath -ItemType Directory -Force
+    }
+
+    $gitDirPath = Join-Path -Path $resolvedPath -ChildPath '.git'
+    if (-not (Test-Path -Path $gitDirPath)) {
+        $null = Invoke-OrchGit -WorkingDirectory $resolvedPath -Arguments @('init')
+        $initialized = $true
+    }
+
+    $headCheck = Invoke-OrchGit -WorkingDirectory $resolvedPath -Arguments @('rev-parse', '--verify', 'HEAD') -AllowFailure
+    if ($headCheck.ExitCode -ne 0) {
+        $userNameCheck = Invoke-OrchGit -WorkingDirectory $resolvedPath -Arguments @('config', 'user.name') -AllowFailure
+        if ($userNameCheck.ExitCode -ne 0 -or [string]::IsNullOrWhiteSpace(($userNameCheck.Output -join '').Trim())) {
+            $null = Invoke-OrchGit -WorkingDirectory $resolvedPath -Arguments @('config', 'user.name', 'Vortex Orchestrator')
+        }
+        $userEmailCheck = Invoke-OrchGit -WorkingDirectory $resolvedPath -Arguments @('config', 'user.email') -AllowFailure
+        if ($userEmailCheck.ExitCode -ne 0 -or [string]::IsNullOrWhiteSpace(($userEmailCheck.Output -join '').Trim())) {
+            $null = Invoke-OrchGit -WorkingDirectory $resolvedPath -Arguments @('config', 'user.email', 'vortex@local')
+        }
+        $null = Invoke-OrchGit -WorkingDirectory $resolvedPath -Arguments @('commit', '--allow-empty', '-m', 'chore: initial commit for Vortex worktrees')
+        $createdCommit = $true
+    }
+
+    return [PSCustomObject]@{
+        RepoPath      = $resolvedPath
+        Initialized   = $initialized
+        CreatedCommit = $createdCommit
+    }
+}
+
 function New-OrchWorktree {
     <#
     .SYNOPSIS
@@ -263,7 +320,8 @@ function Get-OrchChangedFiles {
 function Get-OrchCompactDiff {
     <#
     .SYNOPSIS
-        Returns a compact unified diff (git diff -U3) for a worktree.
+        Returns a compact unified diff (git diff -U3) for a worktree, including newly created
+        untracked text files so the critic can review greenfield changes without staging them.
     #>
     [CmdletBinding()]
     [OutputType([string])]
@@ -283,6 +341,56 @@ function Get-OrchCompactDiff {
         @('diff', '-U3', 'HEAD')
     }
 
+    $chunks = [System.Collections.Generic.List[string]]::new()
     $res = Invoke-OrchGit -WorkingDirectory $WorktreePath -Arguments $diffArgs
-    return ($res.Output -join [Environment]::NewLine)
+    $trackedDiff = ($res.Output -join [Environment]::NewLine).TrimEnd()
+    if (-not [string]::IsNullOrWhiteSpace($trackedDiff)) {
+        $chunks.Add($trackedDiff)
+    }
+
+    if ([string]::IsNullOrWhiteSpace($BaseRef)) {
+        $untrackedRes = Invoke-OrchGit -WorkingDirectory $WorktreePath -Arguments @('ls-files', '--others', '--exclude-standard') -AllowFailure
+        foreach ($relPath in @($untrackedRes.Output)) {
+            $trimmedRel = $relPath.Trim()
+            if ([string]::IsNullOrWhiteSpace($trimmedRel)) {
+                continue
+            }
+            $normalizedRel = $trimmedRel -replace '\\', '/'
+            $fullPath = Join-Path -Path $WorktreePath -ChildPath $trimmedRel
+            if (-not (Test-Path -Path $fullPath -PathType Leaf)) {
+                continue
+            }
+            $item = Get-Item -Path $fullPath -ErrorAction SilentlyContinue
+            if ($null -eq $item -or $item.Length -gt 262144) {
+                $chunks.Add("diff --git a/$normalizedRel b/$normalizedRel`nnew file mode 100644`n--- /dev/null`n+++ b/$normalizedRel`nBinary or large untracked file omitted ($($item.Length) bytes).")
+                continue
+            }
+            try {
+                $rawContent = Get-Content -Path $fullPath -Raw -Encoding UTF8
+            }
+            catch {
+                continue
+            }
+            if ($null -eq $rawContent) {
+                $rawContent = ''
+            }
+            if ($rawContent.IndexOf([char]0) -ge 0) {
+                $chunks.Add("diff --git a/$normalizedRel b/$normalizedRel`nnew file mode 100644`n--- /dev/null`n+++ b/$normalizedRel`nBinary file omitted.")
+                continue
+            }
+            $lines = if ($rawContent.Length -eq 0) { @() } else { @($rawContent -split '\r?\n') }
+            $lineCount = $lines.Count
+            $header = @(
+                "diff --git a/$normalizedRel b/$normalizedRel"
+                'new file mode 100644'
+                '--- /dev/null'
+                "+++ b/$normalizedRel"
+                "@@ -0,0 +1,$lineCount @@"
+            )
+            $addedLines = @($lines | ForEach-Object { "+$_" })
+            $chunks.Add((($header + $addedLines) -join [Environment]::NewLine))
+        }
+    }
+
+    return ($chunks -join ([Environment]::NewLine + [Environment]::NewLine))
 }

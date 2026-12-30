@@ -66,8 +66,10 @@ function Invoke-OrchVerifyGate {
         -ChangedFiles $files
 
     $psFiles = @($files | Where-Object { $_ -match '\.(ps1|psm1|psd1)$' })
-    $runAnalyzer = ($psFiles.Count -gt 0)
-    $runPester = ($psFiles.Count -gt 0)
+    $repoPsFiles = @(Get-ChildItem -Path $WorktreePath -Recurse -File -Include '*.ps1', '*.psm1', '*.psd1' -ErrorAction SilentlyContinue |
+        Where-Object { $_.FullName -notmatch '[\\/](\.git|\.runs|node_modules)[\\/]' })
+    $runAnalyzer = ($psFiles.Count -gt 0 -and $repoPsFiles.Count -gt 0)
+    $runPester = ($psFiles.Count -gt 0 -and $repoPsFiles.Count -gt 0)
 
     $checksRun = [System.Collections.Generic.List[string]]::new()
     $checksSkipped = [System.Collections.Generic.List[string]]::new()
@@ -75,7 +77,7 @@ function Invoke-OrchVerifyGate {
     $failureCount = 0
 
     if ($null -ne $CheckRunner) {
-        if ($runAnalyzer -or $runPester) {
+        if ($psFiles.Count -gt 0) {
             $checksRun.Add('CustomCheckRunner')
             $runnerRes = & $CheckRunner $WorktreePath $files
             if (-not $runnerRes.Passed) {
@@ -115,33 +117,81 @@ function Invoke-OrchVerifyGate {
             }
         }
         else {
-            $checksSkipped.Add('PSScriptAnalyzer (no PowerShell files changed)')
+            $checksSkipped.Add('PSScriptAnalyzer (no PowerShell files in target repo)')
         }
 
-        if ($runPester) {
-            $testsPath = Join-Path -Path $WorktreePath -ChildPath 'tests'
-            if (Test-Path -Path $testsPath -PathType Container) {
-                $checksRun.Add('Pester')
-                $pesterCfg = New-PesterConfiguration
-                $pesterCfg.Run.Path = $testsPath
-                $pesterCfg.Output.Verbosity = 'None'
-                $pesterCfg.TestRegistry.Enabled = $false
-                $pesterCfg.Run.PassThru = $true
-                $pesterRes = Invoke-Pester -Configuration $pesterCfg
-                if ($pesterRes.FailedCount -gt 0) {
-                    $failureCount += $pesterRes.FailedCount
-                    foreach ($failedTest in @($pesterRes.Failed)) {
-                        $msg = if ($failedTest.ErrorRecord) { $failedTest.ErrorRecord.Exception.Message } else { 'Assertion failed' }
-                        $rawErrorLines.Add("[Pester] $($failedTest.ExpandedName): $msg")
-                    }
+        $testsPath = Join-Path -Path $WorktreePath -ChildPath 'tests'
+        $hasPesterTests = (Test-Path -Path $testsPath -PathType Container) -and (@(Get-ChildItem -Path $testsPath -Filter '*.Tests.ps1' -File -ErrorAction SilentlyContinue).Count -gt 0)
+        if ($runPester -and $hasPesterTests) {
+            $checksRun.Add('Pester')
+            $pesterCfg = New-PesterConfiguration
+            $pesterCfg.Run.Path = $testsPath
+            $pesterCfg.Output.Verbosity = 'None'
+            $pesterCfg.TestRegistry.Enabled = $false
+            $pesterCfg.Run.PassThru = $true
+            $pesterRes = Invoke-Pester -Configuration $pesterCfg
+            if ($pesterRes.FailedCount -gt 0) {
+                $failureCount += $pesterRes.FailedCount
+                foreach ($failedTest in @($pesterRes.Failed)) {
+                    $msg = if ($failedTest.ErrorRecord) { $failedTest.ErrorRecord.Exception.Message } else { 'Assertion failed' }
+                    $rawErrorLines.Add("[Pester] $($failedTest.ExpandedName): $msg")
                 }
-            }
-            else {
-                $checksSkipped.Add('Pester (no tests/ directory found)')
             }
         }
         else {
-            $checksSkipped.Add('Pester (no PowerShell files changed)')
+            $checksSkipped.Add('Pester (no tests/*.Tests.ps1 found)')
+            $packageJsonPath = Join-Path -Path $WorktreePath -ChildPath 'package.json'
+            $hasNpmTest = $false
+            if (Test-Path -Path $packageJsonPath -PathType Leaf) {
+                try {
+                    $pkg = Get-Content -Path $packageJsonPath -Raw | ConvertFrom-Json
+                    if ($pkg.PSObject.Properties.Name -contains 'scripts' -and $null -ne $pkg.scripts -and $pkg.scripts.PSObject.Properties.Name -contains 'test') {
+                        $testScript = [string]$pkg.scripts.test
+                        if (-not [string]::IsNullOrWhiteSpace($testScript) -and $testScript -notmatch 'no test specified') {
+                            $hasNpmTest = $true
+                        }
+                    }
+                }
+                catch {
+                    $hasNpmTest = $false
+                }
+            }
+
+            $hasPytestMarkers = (Test-Path -Path (Join-Path -Path $WorktreePath -ChildPath 'pytest.ini') -PathType Leaf) -or
+                (Test-Path -Path (Join-Path -Path $WorktreePath -ChildPath 'pyproject.toml') -PathType Leaf) -or
+                (@(Get-ChildItem -Path $WorktreePath -Recurse -Filter 'test_*.py' -File -ErrorAction SilentlyContinue).Count -gt 0)
+
+            if ($hasNpmTest -and $null -ne (Get-Command -Name 'npm' -ErrorAction SilentlyContinue)) {
+                $checksRun.Add('npm test')
+                Push-Location -Path $WorktreePath
+                try {
+                    $npmOut = & npm test 2>&1
+                    if ($LASTEXITCODE -ne 0) {
+                        $failureCount += 1
+                        $rawErrorLines.Add("[npm test] $(($npmOut | ForEach-Object { $_.ToString() }) -join "`n")")
+                    }
+                }
+                finally {
+                    Pop-Location
+                }
+            }
+            elseif ($hasPytestMarkers -and $null -ne (Get-Command -Name 'pytest' -ErrorAction SilentlyContinue)) {
+                $checksRun.Add('pytest')
+                Push-Location -Path $WorktreePath
+                try {
+                    $pyOut = & pytest 2>&1
+                    if ($LASTEXITCODE -ne 0) {
+                        $failureCount += 1
+                        $rawErrorLines.Add("[pytest] $(($pyOut | ForEach-Object { $_.ToString() }) -join "`n")")
+                    }
+                }
+                finally {
+                    Pop-Location
+                }
+            }
+            else {
+                $checksSkipped.Add('Project tests (no supported test runner detected)')
+            }
         }
     }
 
@@ -196,6 +246,9 @@ function Invoke-CriticReview {
         [string]$Mode = 'gated',
 
         [Parameter()]
+        [string]$WorkingDirectory = (Get-Location).Path,
+
+        [Parameter()]
         [switch]$Mock,
 
         [Parameter()]
@@ -221,6 +274,7 @@ $CompactDiff
         -Role 'critic' `
         -Prompt $budgeted.Text `
         -Mode $Mode `
+        -WorkingDirectory $WorkingDirectory `
         -Mock:$Mock `
         -CliRunner $CliRunner
 
@@ -365,6 +419,7 @@ function Invoke-VerifyAndCriticLoop {
             -SpecText $SpecText `
             -CompactDiff $diffText `
             -Mode $lastSafety.EffectiveMode `
+            -WorkingDirectory $WorktreePath `
             -Mock:$Mock `
             -CliRunner $CriticRunner
 

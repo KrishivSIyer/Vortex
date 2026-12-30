@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Vortex Mission Control</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <div class="cockpit">
+      <header class="topbar">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true"></span>
+          <h1>Vortex</h1>
+          <span class="brand-tag">Mission Control</span>
+        </div>
+
+        <button
+          type="button"
+          class="preflight-bar"
+          id="refreshPreflightBtn"
+          title="Click to refresh stack preflight checks"
+          aria-label="Preflight status (click to refresh)"
+        >
+          <span class="preflight-strip" id="preflightList">
+            <span class="preflight-loading">preflight…</span>
+          </span>
+        </button>
+
+        <div class="topbar-badges">
+          <span class="pill" id="sseBadge">
+            <span class="dot dot-muted" id="sseDot"></span>
+            <span id="sseLabel">Connecting</span>
+          </span>
+          <span class="pill pill-state" id="runStateBadge" data-state="idle">idle</span>
+          <span class="pill pill-muted" id="ttsBadge">TTS: ultron</span>
+        </div>
+      </header>
+
+      <main class="workspace">
+        <!-- Left Column (~36%): Dedicated Hermes Intake Chat -->
+        <section class="panel panel-chat" aria-labelledby="chat-heading">
+          <div class="panel-header">
+            <div class="panel-title-group">
+              <h2 id="chat-heading">Hermes Intake</h2>
+              <span class="panel-chip" id="ollamaModelLabel">qwen3.5-4b-32k</span>
+            </div>
+            <button type="button" class="btn btn-ghost btn-xs" id="clearChatBtn">Clear</button>
+          </div>
+
+          <div class="chat-history" id="chatHistory" role="log" aria-live="polite">
+            <div class="chat-msg chat-assistant"><div class="chat-role">Hermes</div><div class="chat-body">Ready for intake. Describe a task or issue IDs and I will suggest the Vortex command to dispatch.</div></div>
+          </div>
+
+          <div class="dispatch-banner hidden" id="dispatchBanner">
+            <div class="dispatch-info">
+              <span class="dispatch-label">Suggested</span>
+              <code id="suggestedCmdText"></code>
+            </div>
+            <button type="button" class="btn btn-accent btn-xs" id="dispatchBtn">Dispatch to Vortex</button>
+          </div>
+
+          <form class="chat-form" id="chatForm">
+            <input
+              type="text"
+              id="chatInput"
+              placeholder="Ask Hermes to triage or plan issues…"
+              autocomplete="off"
+            />
+            <button type="submit" class="btn btn-primary" id="chatSendBtn">Send</button>
+          </form>
+        </section>
+
+        <!-- Right Column (~64%): Pipeline + Live Logs + Agents Strip -->
+        <div class="right-col">
+          <!-- Top: Compact Pipeline & Approval Gate -->
+          <section class="panel panel-pipeline" aria-labelledby="pipeline-heading">
+            <div class="pipeline-top">
+              <div class="panel-title-group">
+                <h2 id="pipeline-heading">Pipeline &amp; Approval Gate</h2>
+                <span class="panel-meta" id="activeRunMeta">No active run</span>
+              </div>
+              <div class="gate-actions">
+                <button type="button" class="btn btn-success btn-sm" id="approveBtn" disabled>Approve</button>
+                <button type="button" class="btn btn-danger btn-sm" id="rejectBtn" disabled>Reject</button>
+              </div>
+            </div>
+
+            <ol class="pipeline-tracker" id="pipelineTracker">
+              <li class="stage" data-stage="triage"><span class="stage-dot"></span><span class="stage-label">triage</span></li>
+              <li class="stage" data-stage="spec"><span class="stage-dot"></span><span class="stage-label">spec</span></li>
+              <li class="stage" data-stage="plan"><span class="stage-dot"></span><span class="stage-label">plan</span></li>
+              <li class="stage stage-gate" data-stage="approval"><span class="stage-dot"></span><span class="stage-label">Approval</span></li>
+              <li class="stage" data-stage="builder"><span class="stage-dot"></span><span class="stage-label">builder</span></li>
+              <li class="stage" data-stage="verify"><span class="stage-dot"></span><span class="stage-label">verify</span></li>
+              <li class="stage" data-stage="critic"><span class="stage-dot"></span><span class="stage-label">critic</span></li>
+              <li class="stage" data-stage="done"><span class="stage-dot"></span><span class="stage-label">PR</span></li>
+            </ol>
+
+            <form class="run-bar" id="runForm">
+              <div class="input-mode-toggle" role="group" aria-label="Task source">
+                <button type="button" class="toggle-btn is-active" id="modePromptBtn" data-input-mode="prompt">Prompt</button>
+                <button type="button" class="toggle-btn" id="modeIssuesBtn" data-input-mode="issues">Issues</button>
+              </div>
+              <div class="run-field run-field-prompt" id="promptFieldWrap">
+                <input type="text" id="promptInput" placeholder="Describe local task (no GitHub issue needed)…" autocomplete="off" />
+              </div>
+              <div class="run-field run-field-issues hidden" id="issuesFieldWrap">
+                <input type="text" id="issuesInput" placeholder="14,18" inputmode="numeric" />
+              </div>
+              <div class="run-field run-field-repo">
+                <input type="text" id="repoInput" placeholder="Target repo path (optional)" autocomplete="off" />
+              </div>
+              <div class="run-field run-field-mode">
+                <label for="modeSelect">Mode</label>
+                <select id="modeSelect">
+                  <option value="gated" selected>gated</option>
+                  <option value="auto">auto</option>
+                  <option value="guided">guided</option>
+                </select>
+              </div>
+              <label class="checkbox-field" title="Run orchestrator in mock mode">
+                <input type="checkbox" id="mockCheckbox" />
+                <span>--mock</span>
+              </label>
+              <div class="run-buttons">
+                <button type="submit" class="btn btn-primary btn-sm" id="runBtn">Run</button>
+                <button type="button" class="btn btn-ghost btn-sm" id="stopBtn" disabled>Stop</button>
+              </div>
+              <span class="form-error hidden" id="runError"></span>
+            </form>
+          </section>
+
+          <!-- Middle (flex: 1): Live Logs Terminal -->
+          <section class="panel panel-logs" aria-labelledby="logs-heading">
+            <div class="panel-header">
+              <div class="panel-title-group">
+                <h2 id="logs-heading">Live Logs</h2>
+                <span class="panel-meta">orch.ps1 stdout / stderr</span>
+              </div>
+              <button type="button" class="btn btn-ghost btn-xs" id="clearLogsBtn">Clear</button>
+            </div>
+            <pre class="log-viewer" id="logViewer" aria-label="Live orchestrator logs"></pre>
+          </section>
+
+          <!-- Bottom (collapsible compact strip): Agents & Worktrees -->
+          <section class="panel panel-agents" id="agentsPanel" aria-labelledby="agents-heading">
+            <div class="panel-header agents-header">
+              <button
+                type="button"
+                class="collapse-toggle"
+                id="toggleAgentsBtn"
+                aria-expanded="true"
+                aria-controls="agentsBody"
+              >
+                <span class="chevron" aria-hidden="true"></span>
+                <h2 id="agents-heading">Agents &amp; Worktrees</h2>
+                <span class="panel-chip" id="worktreeCountBadge">0 worktrees</span>
+              </button>
+              <button type="button" class="btn btn-ghost btn-xs" id="refreshHealthBtn">Refresh</button>
+            </div>
+
+            <div class="agents-body" id="agentsBody">
+              <div class="agent-cards" id="agentCards">
+                <p class="muted">Loading agents…</p>
+              </div>
+              <div class="worktrees-strip">
+                <span class="worktrees-label">Worktrees</span>
+                <ul class="worktree-list" id="worktreeList">
+                  <li class="muted">None</li>
+                </ul>
+              </div>
+            </div>
+          </section>
+        </div>
+      </main>
+    </div>
+
+    <script src="/app.js" defer></script>
+  </body>
+</html>

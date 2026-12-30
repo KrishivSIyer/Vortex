@@ -1,0 +1,509 @@
+(() => {
+  'use strict';
+
+  const STAGE_ORDER = ['triage', 'spec', 'plan', 'approval', 'builder', 'verify', 'critic', 'done'];
+  const PRIMARY_AGENTS = ['ollama_local', 'agy_cli', 'opencode_cli'];
+
+  const el = {
+    sseDot: document.getElementById('sseDot'),
+    sseLabel: document.getElementById('sseLabel'),
+    runStateBadge: document.getElementById('runStateBadge'),
+    ttsBadge: document.getElementById('ttsBadge'),
+    ollamaModelLabel: document.getElementById('ollamaModelLabel'),
+    chatHistory: document.getElementById('chatHistory'),
+    chatForm: document.getElementById('chatForm'),
+    chatInput: document.getElementById('chatInput'),
+    chatSendBtn: document.getElementById('chatSendBtn'),
+    clearChatBtn: document.getElementById('clearChatBtn'),
+    dispatchBanner: document.getElementById('dispatchBanner'),
+    suggestedCmdText: document.getElementById('suggestedCmdText'),
+    dispatchBtn: document.getElementById('dispatchBtn'),
+    activeRunMeta: document.getElementById('activeRunMeta'),
+    approveBtn: document.getElementById('approveBtn'),
+    rejectBtn: document.getElementById('rejectBtn'),
+    pipelineTracker: document.getElementById('pipelineTracker'),
+    runForm: document.getElementById('runForm'),
+    modePromptBtn: document.getElementById('modePromptBtn'),
+    modeIssuesBtn: document.getElementById('modeIssuesBtn'),
+    promptFieldWrap: document.getElementById('promptFieldWrap'),
+    issuesFieldWrap: document.getElementById('issuesFieldWrap'),
+    promptInput: document.getElementById('promptInput'),
+    issuesInput: document.getElementById('issuesInput'),
+    repoInput: document.getElementById('repoInput'),
+    modeSelect: document.getElementById('modeSelect'),
+    mockCheckbox: document.getElementById('mockCheckbox'),
+    runBtn: document.getElementById('runBtn'),
+    stopBtn: document.getElementById('stopBtn'),
+    runError: document.getElementById('runError'),
+    agentsPanel: document.getElementById('agentsPanel'),
+    toggleAgentsBtn: document.getElementById('toggleAgentsBtn'),
+    worktreeCountBadge: document.getElementById('worktreeCountBadge'),
+    agentCards: document.getElementById('agentCards'),
+    worktreeList: document.getElementById('worktreeList'),
+    refreshHealthBtn: document.getElementById('refreshHealthBtn'),
+    preflightList: document.getElementById('preflightList'),
+    refreshPreflightBtn: document.getElementById('refreshPreflightBtn'),
+    logViewer: document.getElementById('logViewer'),
+    clearLogsBtn: document.getElementById('clearLogsBtn'),
+  };
+
+  const state = {
+    messages: [],
+    suggestedIssues: null,
+    suggestedPrompt: null,
+    inputMode: 'prompt',
+    runState: 'idle',
+    activeStage: null,
+    activeIssues: null,
+    activeMode: null,
+  };
+
+  function setInputMode(mode) {
+    state.inputMode = mode === 'issues' ? 'issues' : 'prompt';
+    const isPrompt = state.inputMode === 'prompt';
+    el.modePromptBtn?.classList.toggle('is-active', isPrompt);
+    el.modeIssuesBtn?.classList.toggle('is-active', !isPrompt);
+    el.promptFieldWrap?.classList.toggle('hidden', !isPrompt);
+    el.issuesFieldWrap?.classList.toggle('hidden', isPrompt);
+    setRunError('');
+  }
+
+  function setRunError(message) {
+    if (!message) {
+      el.runError.textContent = '';
+      el.runError.classList.add('hidden');
+      return;
+    }
+    el.runError.textContent = message;
+    el.runError.classList.remove('hidden');
+  }
+
+  function updateStageTracker(activeStage, runState) {
+    const items = el.pipelineTracker.querySelectorAll('.stage');
+    const activeIndex = STAGE_ORDER.indexOf(activeStage);
+
+    items.forEach((node) => {
+      node.classList.remove('is-done', 'is-active', 'is-waiting', 'is-error');
+      const stageName = node.getAttribute('data-stage');
+      const idx = STAGE_ORDER.indexOf(stageName);
+
+      if (activeStage === 'error' && idx === 0) {
+        node.classList.add('is-error');
+        return;
+      }
+
+      if (activeStage === 'done') {
+        node.classList.add('is-done');
+        return;
+      }
+
+      if (activeIndex === -1) return;
+
+      if (idx < activeIndex) {
+        node.classList.add('is-done');
+      } else if (idx === activeIndex) {
+        if (stageName === 'approval' && runState === 'awaiting_approval') {
+          node.classList.add('is-waiting');
+        } else {
+          node.classList.add('is-active');
+        }
+      }
+    });
+  }
+
+  function applyRunState(payload) {
+    state.runState = payload.state || 'idle';
+    state.activeStage = payload.activeStage || null;
+    state.activeIssues = payload.activeIssues || null;
+    state.activeMode = payload.activeMode || null;
+
+    el.runStateBadge.textContent = state.runState;
+    el.runStateBadge.setAttribute('data-state', state.runState);
+
+    const isIdle = state.runState === 'idle';
+    const isWaiting = state.runState === 'awaiting_approval';
+
+    el.approveBtn.disabled = !isWaiting;
+    el.rejectBtn.disabled = !isWaiting;
+    el.runBtn.disabled = !isIdle;
+    el.stopBtn.disabled = isIdle;
+
+    if (state.activeIssues) {
+      el.activeRunMeta.textContent = `#${state.activeIssues} • ${state.activeMode || 'gated'} • ${state.runState}`;
+    } else {
+      el.activeRunMeta.textContent = 'No active run';
+    }
+
+    updateStageTracker(state.activeStage, state.runState);
+  }
+
+  function appendLog(stream, line, timestamp) {
+    const row = document.createElement('div');
+    row.className = `log-line log-line-${stream || 'stdout'}`;
+    const time = timestamp ? new Date(timestamp).toLocaleTimeString() : new Date().toLocaleTimeString();
+    row.textContent = `[${time}] ${line}`;
+    el.logViewer.appendChild(row);
+    el.logViewer.scrollTop = el.logViewer.scrollHeight;
+  }
+
+  function appendChatMessage(role, content) {
+    const wrapper = document.createElement('div');
+    wrapper.className = `chat-msg ${role === 'user' ? 'chat-user' : 'chat-assistant'}`;
+
+    const roleEl = document.createElement('div');
+    roleEl.className = 'chat-role';
+    roleEl.textContent = role === 'user' ? 'You' : 'Hermes';
+
+    const bodyEl = document.createElement('div');
+    bodyEl.className = 'chat-body';
+    bodyEl.textContent = content;
+
+    wrapper.appendChild(roleEl);
+    wrapper.appendChild(bodyEl);
+    el.chatHistory.appendChild(wrapper);
+    el.chatHistory.scrollTop = el.chatHistory.scrollHeight;
+  }
+
+  function setSuggestion({ issues, prompt }) {
+    state.suggestedIssues = issues || null;
+    state.suggestedPrompt = prompt || null;
+    if (state.suggestedPrompt) {
+      el.suggestedCmdText.textContent = `.\\orch.ps1 run --prompt "${state.suggestedPrompt}" --mode gated`;
+      el.dispatchBanner.classList.remove('hidden');
+      return;
+    }
+    if (state.suggestedIssues) {
+      el.suggestedCmdText.textContent = `.\\orch.ps1 run ${state.suggestedIssues} --mode gated`;
+      el.dispatchBanner.classList.remove('hidden');
+      return;
+    }
+    el.dispatchBanner.classList.add('hidden');
+    el.suggestedCmdText.textContent = '';
+  }
+
+  function renderAgents(agents) {
+    el.agentCards.innerHTML = '';
+    const names = PRIMARY_AGENTS.filter((name) => agents && agents[name]);
+    if (names.length === 0) {
+      el.agentCards.innerHTML = '<p class="muted">No configured agents found.</p>';
+      return;
+    }
+
+    names.forEach((name) => {
+      const profile = agents[name];
+      const card = document.createElement('article');
+      card.className = 'agent-card';
+
+      const top = document.createElement('div');
+      top.className = 'agent-card-top';
+
+      const title = document.createElement('span');
+      title.className = 'agent-name';
+      title.textContent = name;
+
+      const tier = document.createElement('span');
+      tier.className = 'agent-tier';
+      tier.textContent = profile.tier || 'local';
+
+      top.appendChild(title);
+      top.appendChild(tier);
+      card.appendChild(top);
+
+      const detail = document.createElement('div');
+      detail.className = 'agent-detail';
+      const target = profile.model || profile.command || name;
+      detail.textContent = `${target} • ${profile.timeout_sec ?? '—'}s`;
+      detail.title = `${target} (timeout ${profile.timeout_sec ?? '—'}s, ${profile.sandbox_capable ? 'sandboxed' : 'unsandboxed'})`;
+      card.appendChild(detail);
+
+      const rolesRow = document.createElement('div');
+      rolesRow.className = 'role-chips';
+      const roles = Array.isArray(profile.roles) ? profile.roles : [];
+      if (roles.length === 0) {
+        const chip = document.createElement('span');
+        chip.className = 'chip';
+        chip.textContent = 'unassigned';
+        rolesRow.appendChild(chip);
+      } else {
+        roles.forEach((role) => {
+          const chip = document.createElement('span');
+          chip.className = 'chip';
+          chip.textContent = role;
+          rolesRow.appendChild(chip);
+        });
+      }
+      card.appendChild(rolesRow);
+
+      el.agentCards.appendChild(card);
+    });
+  }
+
+  function renderWorktrees(worktrees) {
+    const list = Array.isArray(worktrees) ? worktrees : [];
+    if (el.worktreeCountBadge) {
+      el.worktreeCountBadge.textContent = `${list.length} worktree${list.length === 1 ? '' : 's'}`;
+    }
+
+    el.worktreeList.innerHTML = '';
+    if (list.length === 0) {
+      const li = document.createElement('li');
+      li.className = 'muted';
+      li.textContent = 'None';
+      el.worktreeList.appendChild(li);
+      return;
+    }
+
+    list.forEach((name) => {
+      const li = document.createElement('li');
+      li.className = 'worktree-item';
+      li.textContent = name;
+      el.worktreeList.appendChild(li);
+    });
+  }
+
+  async function loadHealth() {
+    try {
+      const res = await fetch('/api/health');
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to load health');
+      el.ttsBadge.textContent = `TTS: ${data.ttsPreset || 'ultron'}`;
+      if (data.ollamaModel) {
+        el.ollamaModelLabel.textContent = data.ollamaModel;
+      }
+      renderAgents(data.agents);
+      renderWorktrees(data.worktrees);
+      applyRunState(data);
+    } catch (err) {
+      appendLog('stderr', `Health check error: ${err.message}`);
+    }
+  }
+
+  async function loadPreflight() {
+    el.preflightList.innerHTML = '<span class="preflight-loading">checking…</span>';
+    try {
+      const res = await fetch('/api/preflight');
+      const data = await res.json();
+      el.preflightList.innerHTML = '';
+
+      const checks = Array.isArray(data.checks) ? data.checks : [];
+      if (checks.length === 0) {
+        const span = document.createElement('span');
+        span.className = 'preflight-loading';
+        span.textContent = data.error || 'no checks';
+        el.preflightList.appendChild(span);
+        return;
+      }
+
+      checks.forEach((check) => {
+        const pill = document.createElement('span');
+        pill.className = 'preflight-pill';
+        pill.title = check.raw || check.detail || check.label;
+
+        const dot = document.createElement('span');
+        dot.className = `dot dot-${check.status || 'muted'}`;
+
+        const text = document.createElement('span');
+        const shortLabel = String(check.label || '')
+          .replace(/^Config loaded$/i, 'cfg')
+          .replace(/^Ollama.*$/i, 'ollama')
+          .replace(/\s+not found on PATH$/i, '');
+        text.textContent = shortLabel;
+
+        pill.appendChild(dot);
+        pill.appendChild(text);
+        el.preflightList.appendChild(pill);
+      });
+    } catch (err) {
+      el.preflightList.innerHTML = `<span class="preflight-loading" title="${err.message}">preflight err</span>`;
+    }
+  }
+
+  async function triggerRun({ issues, prompt, repo, mode, mock }) {
+    setRunError('');
+    const body = { mode, mock };
+    if (prompt) {
+      body.prompt = prompt;
+    } else if (issues) {
+      body.issues = issues;
+    }
+    if (repo) {
+      body.repo = repo;
+    }
+    try {
+      const res = await fetch('/api/run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setRunError(data.error || `Run failed (HTTP ${res.status}).`);
+        return;
+      }
+      applyRunState({
+        state: data.state,
+        activeStage: 'triage',
+        activeIssues: data.prompt ? `prompt:${data.prompt.slice(0, 48)}` : data.issues,
+        activeMode: data.mode,
+      });
+    } catch (err) {
+      setRunError(err.message);
+    }
+  }
+
+  async function sendGateDecision(action) {
+    setRunError('');
+    try {
+      const res = await fetch(`/api/${action}`, { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) {
+        setRunError(data.error || `${action} failed (HTTP ${res.status}).`);
+      }
+    } catch (err) {
+      setRunError(err.message);
+    }
+  }
+
+  function connectStream() {
+    const es = new EventSource('/api/stream');
+
+    es.onopen = () => {
+      el.sseDot.className = 'dot dot-ok';
+      el.sseLabel.textContent = 'Live';
+    };
+
+    es.onerror = () => {
+      el.sseDot.className = 'dot dot-fail';
+      el.sseLabel.textContent = 'Offline';
+    };
+
+    es.addEventListener('status', (evt) => {
+      const data = JSON.parse(evt.data);
+      applyRunState(data);
+    });
+
+    es.addEventListener('stage', (evt) => {
+      const data = JSON.parse(evt.data);
+      state.activeStage = data.stage;
+      updateStageTracker(state.activeStage, state.runState);
+    });
+
+    es.addEventListener('log', (evt) => {
+      const data = JSON.parse(evt.data);
+      appendLog(data.stream, data.line, data.timestamp);
+    });
+  }
+
+  el.modePromptBtn?.addEventListener('click', () => setInputMode('prompt'));
+  el.modeIssuesBtn?.addEventListener('click', () => setInputMode('issues'));
+
+  el.runForm.addEventListener('submit', async (evt) => {
+    evt.preventDefault();
+    const repo = el.repoInput.value.trim();
+    const mode = el.modeSelect.value;
+    const mock = el.mockCheckbox.checked;
+    if (state.inputMode === 'prompt') {
+      const prompt = el.promptInput.value.trim();
+      if (!prompt) {
+        setRunError('Enter a local prompt to run.');
+        return;
+      }
+      await triggerRun({ prompt, repo, mode, mock });
+    } else {
+      const issues = el.issuesInput.value.trim();
+      if (!issues) {
+        setRunError('Enter comma-separated issue IDs.');
+        return;
+      }
+      await triggerRun({ issues, repo, mode, mock });
+    }
+  });
+
+  el.stopBtn.addEventListener('click', async () => {
+    await sendGateDecision('stop');
+  });
+
+  el.approveBtn.addEventListener('click', async () => {
+    await sendGateDecision('approve');
+  });
+
+  el.rejectBtn.addEventListener('click', async () => {
+    await sendGateDecision('reject');
+  });
+
+  el.dispatchBtn.addEventListener('click', async () => {
+    const repo = el.repoInput.value.trim();
+    const mock = el.mockCheckbox.checked;
+    if (state.suggestedPrompt) {
+      setInputMode('prompt');
+      el.promptInput.value = state.suggestedPrompt;
+      el.modeSelect.value = 'gated';
+      await triggerRun({ prompt: state.suggestedPrompt, repo, mode: 'gated', mock });
+      return;
+    }
+    if (state.suggestedIssues) {
+      setInputMode('issues');
+      el.issuesInput.value = state.suggestedIssues;
+      el.modeSelect.value = 'gated';
+      await triggerRun({ issues: state.suggestedIssues, repo, mode: 'gated', mock });
+    }
+  });
+
+  el.chatForm.addEventListener('submit', async (evt) => {
+    evt.preventDefault();
+    const text = el.chatInput.value.trim();
+    if (!text) return;
+
+    el.chatInput.value = '';
+    el.chatSendBtn.disabled = true;
+    state.messages.push({ role: 'user', content: text });
+    appendChatMessage('user', text);
+
+    try {
+      const res = await fetch('/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ messages: state.messages }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        appendChatMessage('assistant', `Error: ${data.error || `HTTP ${res.status}`}`);
+        return;
+      }
+      const reply = data.reply || '(empty response)';
+      state.messages.push({ role: 'assistant', content: reply });
+      appendChatMessage('assistant', reply);
+      setSuggestion({ issues: data.suggestedIssues, prompt: data.suggestedPrompt });
+    } catch (err) {
+      appendChatMessage('assistant', `Connection error: ${err.message}`);
+    } finally {
+      el.chatSendBtn.disabled = false;
+      el.chatInput.focus();
+    }
+  });
+
+  el.clearChatBtn.addEventListener('click', () => {
+    state.messages = [];
+    setSuggestion({ issues: null, prompt: null });
+    el.chatHistory.innerHTML = '';
+    appendChatMessage('assistant', 'Chat cleared. Ready for next task.');
+  });
+
+  el.clearLogsBtn.addEventListener('click', () => {
+    el.logViewer.innerHTML = '';
+  });
+
+  if (el.toggleAgentsBtn && el.agentsPanel) {
+    el.toggleAgentsBtn.addEventListener('click', () => {
+      const collapsed = el.agentsPanel.classList.toggle('is-collapsed');
+      el.toggleAgentsBtn.setAttribute('aria-expanded', String(!collapsed));
+    });
+  }
+
+  el.refreshHealthBtn.addEventListener('click', loadHealth);
+  el.refreshPreflightBtn.addEventListener('click', loadPreflight);
+
+  connectStream();
+  loadHealth();
+  loadPreflight();
+})();

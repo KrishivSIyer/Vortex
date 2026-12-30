@@ -24,13 +24,13 @@ Describe 'Vortex Multi-Agent Wiring' {
             $profiles.opencode_cli.command | Should -Be 'opencode'
             $profiles.opencode_cli.args | Should -Contain 'run'
             $profiles.opencode_cli.args | Should -Contain '--auto'
-            $profiles.opencode_cli.args | Should -Contain '--archived'
+            $profiles.opencode_cli.args | Should -Not -Contain '--archived'
             $profiles.opencode_cli.sandbox_capable | Should -BeTrue
             $profiles.opencode_cli.timeout_sec | Should -Be 300
 
             $profiles.ollama_local | Should -Not -BeNullOrEmpty
             $profiles.ollama_local.endpoint | Should -Be 'http://localhost:11434/v1/chat/completions'
-            $profiles.ollama_local.model | Should -Be 'qwen3.5-4b-32k'
+            $profiles.ollama_local.model | Should -Be 'qwen3.5-4b-64k'
             $profiles.ollama_local.sandbox_capable | Should -BeTrue
             $profiles.ollama_local.timeout_sec | Should -Be 180
             ($profiles.ollama_local.PSObject.Properties.Name -contains 'api_key_env') | Should -BeFalse
@@ -87,7 +87,7 @@ Describe 'Vortex Multi-Agent Wiring' {
             $res.Attempts[0].IsTimeout | Should -BeTrue
             $script:CapturedOpenCodeArgs | Should -Contain 'run'
             $script:CapturedOpenCodeArgs | Should -Contain '--auto'
-            $script:CapturedOpenCodeArgs | Should -Contain '--archived'
+            $script:CapturedOpenCodeArgs | Should -Not -Contain '--archived'
         }
     }
 

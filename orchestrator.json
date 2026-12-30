@@ -9,26 +9,29 @@
     "profiles": {
       "agy_cli": {
         "command": "agy",
+        "args": ["--dangerously-skip-permissions"],
+        "prompt_flag": "--print",
         "sandbox_capable": true,
         "timeout_sec": 300,
         "tier": "primary"
       },
       "opencode_cli": {
         "command": "opencode",
-        "args": ["run", "--auto", "--archived"],
+        "args": ["run", "--auto"],
         "sandbox_capable": true,
         "timeout_sec": 300,
         "tier": "primary"
       },
       "ollama_local": {
         "endpoint": "http://localhost:11434/v1/chat/completions",
-        "model": "qwen3.5-4b-32k",
+        "model": "qwen3.5-4b-64k",
         "sandbox_capable": true,
         "timeout_sec": 180,
         "tier": "local"
       },
       "agy": {
         "command": "agy",
+        "args": ["--dangerously-skip-permissions", "--print"],
         "sandbox_capable": true,
         "timeout_sec": 300,
         "tier": "primary"

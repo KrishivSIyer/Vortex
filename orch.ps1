@@ -36,8 +36,9 @@ function Show-OrchUsage {
 JARVIS-Ops V2 (v$script:Version) - 100% PowerShell AI Coding Orchestrator
 
 Usage:
-  .\orch.ps1 task <id> [--mode guided|gated|auto] [--mock] [--config <path>]
-  .\orch.ps1 run <ids> [--mode guided|gated|auto] [--mock] [--config <path>]
+  .\orch.ps1 task <id> [--mode guided|gated|auto] [--repo <path>] [--mock] [--config <path>]
+  .\orch.ps1 run <ids> [--mode guided|gated|auto] [--repo <path>] [--mock] [--config <path>]
+  .\orch.ps1 run --prompt "<text>" [--mode guided|gated|auto] [--repo <path>] [--mock] [--config <path>]
   .\orch.ps1 verify [--config <path>]
   .\orch.ps1 status [--config <path>]
   .\orch.ps1 clean [--config <path>]
@@ -45,7 +46,7 @@ Usage:
 
 Commands:
   task     Run the full 9-stage pipeline for a single task/issue ID
-  run      Run one or more task/issue IDs in parallel isolated worktrees
+  run      Run one or more task/issue IDs OR a local --prompt in isolated worktrees
   verify   Run change-aware verification checks on the current repository
   status   Show orchestrator version and active orchestrator.json summary
   clean    Remove .runs/ and temporary artifacts
@@ -63,6 +64,8 @@ function ConvertFrom-OrchArg {
         Mode   = $null
         Mock   = $false
         Config = $null
+        Prompt = $null
+        Repo   = $null
     }
 
     $index = 0
@@ -79,6 +82,20 @@ function ConvertFrom-OrchArg {
             '^(-{1,2}mock)$' {
                 $opts.Mock = $true
                 $index += 1
+            }
+            '^(-{1,2}prompt|-p)$' {
+                if (($index + 1) -ge $InputArgs.Count) {
+                    throw "Missing value for option '$token'. Provide a task prompt string."
+                }
+                $opts.Prompt = $InputArgs[$index + 1]
+                $index += 2
+            }
+            '^(-{1,2}repo|-r)$' {
+                if (($index + 1) -ge $InputArgs.Count) {
+                    throw "Missing value for option '$token'. Provide a target repository path."
+                }
+                $opts.Repo = $InputArgs[$index + 1]
+                $index += 2
             }
             '^(-{1,2}config|-c)$' {
                 if (($index + 1) -ge $InputArgs.Count) {
@@ -143,42 +160,95 @@ function Invoke-OrchCommand {
             )
         }
         'task' {
-            if ($options.Ids.Count -eq 0) {
+            $hasPrompt = -not [string]::IsNullOrWhiteSpace($options.Prompt)
+            $hasIds = ($options.Ids.Count -gt 0)
+            if ($hasPrompt -and $hasIds) {
+                throw "Cannot combine task IDs with --prompt. Provide either an issue ID or --prompt."
+            }
+            if (-not $hasPrompt -and -not $hasIds) {
                 throw "No task ID provided. Example: .\orch.ps1 task 12 --mode gated --mock"
             }
             $effectiveMode = if ($options.Mode) { $options.Mode } else { $cfg.general.default_mode }
             if ($effectiveMode -notin @('guided', 'gated', 'auto')) {
                 throw "Invalid mode '$effectiveMode'. Must be one of: guided, gated, auto."
             }
-            $res = Invoke-OrchTaskPipeline `
-                -TaskId $options.Ids[0] `
-                -RequestedMode $effectiveMode `
-                -Config $cfg `
-                -RepoRoot $PSScriptRoot `
-                -Mock:$options.Mock `
-                -Force
+            $targetRepo = if (-not [string]::IsNullOrWhiteSpace($options.Repo)) {
+                (Initialize-OrchTargetRepo -RepoPath $options.Repo).RepoPath
+            }
+            else {
+                $PSScriptRoot
+            }
+            if ($hasPrompt) {
+                $localTaskId = "local-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+                $res = Invoke-OrchTaskPipeline `
+                    -TaskId $localTaskId `
+                    -PromptText $options.Prompt `
+                    -SkipGitHub `
+                    -RequestedMode $effectiveMode `
+                    -Config $cfg `
+                    -RepoRoot $targetRepo `
+                    -Mock:$options.Mock `
+                    -Force
+            }
+            else {
+                $res = Invoke-OrchTaskPipeline `
+                    -TaskId $options.Ids[0] `
+                    -RequestedMode $effectiveMode `
+                    -Config $cfg `
+                    -RepoRoot $targetRepo `
+                    -Mock:$options.Mock `
+                    -Force
+            }
             "[JARVIS-Ops V2 v$script:Version] Task $($res.TaskId) finished: Status=$($res.Status), Mode=$($res.Mode), TokensSaved=$($res.TokensSavedPct)%, PR=$($res.PrUrl)"
         }
         'run' {
-            if ($options.Ids.Count -eq 0) {
-                throw "No task IDs provided. Example: .\orch.ps1 run 12,15 --mode gated"
+            $hasPrompt = -not [string]::IsNullOrWhiteSpace($options.Prompt)
+            $hasIds = ($options.Ids.Count -gt 0)
+            if ($hasPrompt -and $hasIds) {
+                throw "Cannot combine issue IDs with --prompt. Use either '.\orch.ps1 run 14,18' or '.\orch.ps1 run --prompt ""...""'."
+            }
+            if (-not $hasPrompt -and -not $hasIds) {
+                throw "No task IDs or --prompt provided. Example: .\orch.ps1 run 12,15 --mode gated"
             }
             $effectiveMode = if ($options.Mode) { $options.Mode } else { $cfg.general.default_mode }
             if ($effectiveMode -notin @('guided', 'gated', 'auto')) {
                 throw "Invalid mode '$effectiveMode'. Must be one of: guided, gated, auto."
             }
+            $targetRepo = if (-not [string]::IsNullOrWhiteSpace($options.Repo)) {
+                (Initialize-OrchTargetRepo -RepoPath $options.Repo).RepoPath
+            }
+            else {
+                $PSScriptRoot
+            }
             $mockLabel = if ($options.Mock) { ' (mock)' } else { '' }
-            $idList = $options.Ids -join ', '
-            "[JARVIS-Ops V2 v$script:Version] Dispatching task(s) [$idList] in '$effectiveMode' mode$mockLabel..."
-            $herdResults = @(Start-OrchHerd `
-                    -TaskIds $options.Ids.ToArray() `
-                    -Mode $effectiveMode `
+            if ($hasPrompt) {
+                $localTaskId = "local-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+                "[JARVIS-Ops V2 v$script:Version] Dispatching local prompt task [$localTaskId] in '$effectiveMode' mode$mockLabel (repo: $targetRepo)..."
+                $localResult = Invoke-OrchTaskPipeline `
+                    -TaskId $localTaskId `
+                    -PromptText $options.Prompt `
+                    -SkipGitHub `
+                    -RequestedMode $effectiveMode `
                     -Config $cfg `
-                    -RepoRoot $PSScriptRoot `
+                    -RepoRoot $targetRepo `
                     -Mock:$options.Mock `
-                    -Force)
-            $table = $herdResults | Select-Object TaskId, Mode, Phase, Milestone, TokensSavedPct, Status, PrUrl | Format-Table -AutoSize | Out-String
-            $table.TrimEnd()
+                    -Force
+                $table = @($localResult) | Select-Object TaskId, Mode, Phase, Milestone, TokensSavedPct, Status, PrUrl | Format-Table -AutoSize | Out-String
+                $table.TrimEnd()
+            }
+            else {
+                $idList = $options.Ids -join ', '
+                "[JARVIS-Ops V2 v$script:Version] Dispatching task(s) [$idList] in '$effectiveMode' mode$mockLabel..."
+                $herdResults = @(Start-OrchHerd `
+                        -TaskIds $options.Ids.ToArray() `
+                        -Mode $effectiveMode `
+                        -Config $cfg `
+                        -RepoRoot $targetRepo `
+                        -Mock:$options.Mock `
+                        -Force)
+                $table = $herdResults | Select-Object TaskId, Mode, Phase, Milestone, TokensSavedPct, Status, PrUrl | Format-Table -AutoSize | Out-String
+                $table.TrimEnd()
+            }
         }
         'verify' {
             $verifyRes = Invoke-OrchVerifyGate -WorktreePath $PSScriptRoot -Config $cfg -RequestedMode $cfg.general.default_mode
