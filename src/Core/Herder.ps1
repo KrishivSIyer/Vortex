@@ -93,7 +93,10 @@ function Invoke-OrchTaskPipeline {
         [switch]$Force,
 
         [Parameter()]
-        [switch]$SkipWorktreeCleanup
+        [switch]$SkipWorktreeCleanup,
+
+        [Parameter()]
+        [scriptblock]$ApprovalPrompt
     )
 
     $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
@@ -222,6 +225,54 @@ function Invoke-OrchTaskPipeline {
         $planPath = Join-Path -Path $taskDir -ChildPath 'PLAN.md'
         Set-Content -Path $planPath -Value $planRes.Output -Encoding UTF8
         $null = Send-JarvisAlert -EventName 'plan_ready' -Message "Plan ready for task $TaskId." -Config $Config -Mock:$Mock
+
+        # 6b. Gated Approval Pause (streams prompt to stdout for Web UI Approve/Reject or CLI y/n)
+        $shouldPauseForApproval = ($effectiveMode -eq 'gated') -and ((-not $Mock) -or ($null -ne $ApprovalPrompt))
+        if ($shouldPauseForApproval) {
+            $null = Update-RunState -TaskId $TaskId -Phase 'APPROVAL' -RunsRoot $RunsRoot
+            $planPreview = ($planRes.Output -split '\r?\n' | Select-Object -First 12) -join [Environment]::NewLine
+            [Console]::Out.WriteLine("=== PLAN READY FOR TASK $TaskId ===")
+            if (-not [string]::IsNullOrWhiteSpace($planPreview)) {
+                [Console]::Out.WriteLine($planPreview)
+            }
+            [Console]::Out.WriteLine('Awaiting approval [y/n]:')
+            [Console]::Out.Flush()
+
+            $rawDecision = if ($null -ne $ApprovalPrompt) {
+                & $ApprovalPrompt $TaskId $planRes.Output
+            }
+            else {
+                [Console]::In.ReadLine()
+            }
+            $decision = if ($null -eq $rawDecision) { '' } else { ([string]$rawDecision).Trim().ToLowerInvariant() }
+
+            if ($decision -notin @('y', 'yes')) {
+                $stopwatch.Stop()
+                [Console]::Out.WriteLine("Plan rejected by operator for task $TaskId. Stopping before build.")
+                [Console]::Out.Flush()
+                $null = Update-RunState -TaskId $TaskId -Phase 'REJECTED' -RunsRoot $RunsRoot
+                return [PSCustomObject]@{
+                    TaskId         = $TaskId
+                    Mode           = $effectiveMode
+                    Phase          = 'REJECTED'
+                    Milestone      = ''
+                    TokensSavedPct = $tokenReport.PercentSaved
+                    Status         = 'REJECTED'
+                    PrUrl          = ''
+                    WorktreePath   = $worktreePath
+                    BranchName     = $branchName
+                    HandoffPath    = ''
+                    MetricsPath    = ''
+                    IsLocalPrompt  = $isLocalPrompt
+                    SkippedGitHub  = $isLocalPrompt
+                    RepoRoot       = $RepoRoot
+                    Error          = 'Rejected at approval gate.'
+                }
+            }
+
+            [Console]::Out.WriteLine("Plan approved by operator for task $TaskId. Starting build...")
+            [Console]::Out.Flush()
+        }
 
         # 7. Milestone Build + Adversarial Critic & Verify Gate
         $null = Update-RunState -TaskId $TaskId -Phase 'BUILD' -CurrentMilestone 'M1' -RunsRoot $RunsRoot

@@ -8,11 +8,13 @@ $script:AllowedPhases = @(
     'INTAKE'
     'SPEC'
     'PLAN'
+    'APPROVAL'
     'BUILD'
     'VERIFY'
     'CRITIC'
     'HANDOFF'
     'DONE'
+    'REJECTED'
     'FAILED'
 )
 
