@@ -39,6 +39,44 @@ if (-not (Test-Path -Path $serverPath)) {
 $env:VORTEX_WEB_PORT = [string]$Port
 $url = "http://127.0.0.1:$Port"
 
+# Auto-start local Ollama if it is installed and not already listening on 127.0.0.1:11434
+$ollamaReady = $false
+try {
+    $null = Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/tags' -Method Get -TimeoutSec 1
+    $ollamaReady = $true
+}
+catch {
+    $ollamaReady = $false
+}
+
+if (-not $ollamaReady) {
+    $ollamaCmd = Get-Command -Name 'ollama' -ErrorAction SilentlyContinue
+    if ($null -ne $ollamaCmd) {
+        Write-Output 'Starting local Ollama server (ollama serve)...'
+        Start-Process -FilePath $ollamaCmd.Source -ArgumentList 'serve' -WindowStyle Hidden | Out-Null
+        for ($i = 0; $i -lt 10; $i++) {
+            Start-Sleep -Milliseconds 500
+            try {
+                $null = Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/tags' -Method Get -TimeoutSec 1
+                $ollamaReady = $true
+                break
+            }
+            catch {
+                $ollamaReady = $false
+            }
+        }
+        if ($ollamaReady) {
+            Write-Output 'Ollama is ready at http://127.0.0.1:11434.'
+        }
+        else {
+            Write-Warning 'Ollama was launched but is still warming up on http://127.0.0.1:11434.'
+        }
+    }
+    else {
+        Write-Warning 'Ollama ("ollama") was not found on PATH. Hermes Chat will be unavailable until Ollama is started.'
+    }
+}
+
 if (-not $NoBrowser) {
     Start-Process -FilePath $url | Out-Null
 }

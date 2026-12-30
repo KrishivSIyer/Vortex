@@ -748,14 +748,23 @@ export function createServer(options = {}) {
           return;
         }
 
-        const upstreamRes = await fetchFn(endpoint, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            model,
-            messages: [{ role: 'system', content: VORTEX_SYSTEM_PROMPT }, ...sanitizedMessages],
-          }),
-        });
+        let upstreamRes;
+        try {
+          upstreamRes = await fetchFn(endpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              model,
+              messages: [{ role: 'system', content: VORTEX_SYSTEM_PROMPT }, ...sanitizedMessages],
+            }),
+          });
+        } catch (fetchErr) {
+          sendJson(res, 502, {
+            error: `Ollama is unreachable at ${endpoint}. Start it with "ollama serve" and ensure model "${model}" is installed.`,
+            detail: fetchErr?.cause?.message ?? fetchErr?.message ?? 'Connection failed',
+          });
+          return;
+        }
 
         if (!upstreamRes.ok) {
           const text = await upstreamRes.text().catch(() => '');
