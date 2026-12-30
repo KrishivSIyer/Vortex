@@ -56,7 +56,91 @@
     activeStage: null,
     activeIssues: null,
     activeMode: null,
+    liveVortexMsg: null,
   };
+
+  function createThinkingBubble(senderLabel, labelText) {
+    const wrapper = document.createElement('div');
+    wrapper.className = 'chat-msg chat-assistant';
+
+    const roleEl = document.createElement('div');
+    roleEl.className = 'chat-role';
+    roleEl.textContent = senderLabel;
+
+    const bodyEl = document.createElement('div');
+    bodyEl.className = 'chat-body';
+
+    const row = document.createElement('span');
+    row.className = 'chat-thinking';
+
+    const dots = document.createElement('span');
+    dots.className = 'typing-dots';
+    dots.innerHTML = '<span></span><span></span><span></span>';
+
+    const text = document.createElement('span');
+    text.textContent = labelText;
+
+    row.appendChild(dots);
+    row.appendChild(text);
+    bodyEl.appendChild(row);
+    wrapper.appendChild(roleEl);
+    wrapper.appendChild(bodyEl);
+    el.chatHistory.appendChild(wrapper);
+    el.chatHistory.scrollTop = el.chatHistory.scrollHeight;
+
+    return { wrapper, roleEl, bodyEl, textEl: text };
+  }
+
+  function updateVortexProgress(stage) {
+    const stageLabels = {
+      triage: 'Triaging task…',
+      spec: 'Drafting spec (agy_cli)…',
+      plan: 'Creating plan (agy_cli)…',
+      approval: 'Awaiting your approval at the gate…',
+      builder: 'Building code (opencode_cli)…',
+      verify: 'Running verification gate…',
+      critic: 'Reviewing changes (agy_cli)…',
+    };
+    const label = stageLabels[stage];
+    if (!label) return;
+    if (!state.liveVortexMsg) {
+      state.liveVortexMsg = createThinkingBubble('Vortex', label);
+    } else {
+      state.liveVortexMsg.textEl.textContent = label;
+      el.chatHistory.scrollTop = el.chatHistory.scrollHeight;
+    }
+  }
+
+  function streamTextIntoBubble(bubble, content, intent = null) {
+    if (intent) {
+      const existing = bubble.roleEl.querySelector('.chat-intent');
+      if (existing) existing.remove();
+      const badge = document.createElement('span');
+      badge.className = `chat-intent chat-intent-${intent}`;
+      badge.textContent = intent === 'coding' ? 'coding -> vortex' : intent;
+      bubble.roleEl.appendChild(badge);
+    }
+
+    const fullText = String(content || '');
+    bubble.bodyEl.textContent = '';
+    const textNode = document.createTextNode('');
+    const cursor = document.createElement('span');
+    cursor.className = 'stream-cursor';
+    bubble.bodyEl.appendChild(textNode);
+    bubble.bodyEl.appendChild(cursor);
+
+    let i = 0;
+    const step = Math.max(2, Math.ceil(fullText.length / 80));
+    const timer = setInterval(() => {
+      i = Math.min(fullText.length, i + step);
+      textNode.textContent = fullText.slice(0, i);
+      el.chatHistory.scrollTop = el.chatHistory.scrollHeight;
+      if (i >= fullText.length) {
+        clearInterval(timer);
+        cursor.remove();
+      }
+    }, 16);
+  }
 
   function setInputMode(mode) {
     state.inputMode = mode === 'issues' ? 'issues' : 'prompt';
@@ -146,13 +230,13 @@
     el.logViewer.scrollTop = el.logViewer.scrollHeight;
   }
 
-  function appendChatMessage(role, content, intent = null) {
+  function appendChatMessage(role, content, intent = null, senderLabel = null) {
     const wrapper = document.createElement('div');
     wrapper.className = `chat-msg ${role === 'user' ? 'chat-user' : 'chat-assistant'}`;
 
     const roleEl = document.createElement('div');
     roleEl.className = 'chat-role';
-    roleEl.textContent = role === 'user' ? 'You' : 'Hermes';
+    roleEl.textContent = senderLabel || (role === 'user' ? 'You' : 'Hermes');
     if (role !== 'user' && intent) {
       const badge = document.createElement('span');
       badge.className = `chat-intent chat-intent-${intent}`;
@@ -386,12 +470,36 @@
     es.addEventListener('status', (evt) => {
       const data = JSON.parse(evt.data);
       applyRunState(data);
+
+      if (data.exitCode !== undefined && data.state === 'idle') {
+        const status = data.finalStatus || (data.exitCode === 0 ? 'DONE' : 'FAILED');
+        let summary = '';
+        if (status === 'DONE') {
+          summary = "Here you go — it's built and verified.";
+          if (data.taskId) summary += `\nTask: ${data.taskId}`;
+          if (data.worktreePath) summary += `\nLocation: ${data.worktreePath}`;
+          if (data.tokensSavedPct) summary += `\nTokens saved: ${data.tokensSavedPct}%`;
+        } else if (status === 'REJECTED') {
+          summary = 'Run stopped at the Approval Gate. Nothing was built.';
+        } else {
+          summary = `Run finished with errors (exit code ${data.exitCode}). Check Live Logs or HANDOFF.md for details.`;
+        }
+        if (state.liveVortexMsg) {
+          streamTextIntoBubble(state.liveVortexMsg, summary);
+          state.liveVortexMsg = null;
+        } else {
+          appendChatMessage('assistant', summary, null, 'Vortex');
+        }
+      }
     });
 
     es.addEventListener('stage', (evt) => {
       const data = JSON.parse(evt.data);
       state.activeStage = data.stage;
       updateStageTracker(state.activeStage, state.runState);
+      if (data.stage !== 'done' && data.stage !== 'error') {
+        updateVortexProgress(data.stage);
+      }
     });
 
     es.addEventListener('log', (evt) => {
@@ -464,6 +572,7 @@
     el.chatSendBtn.disabled = true;
     state.messages.push({ role: 'user', content: text });
     appendChatMessage('user', text);
+    const thinkingBubble = createThinkingBubble('Hermes', 'Thinking…');
 
     try {
       const res = await fetch('/api/chat', {
@@ -473,7 +582,7 @@
       });
       const data = await res.json();
       if (!res.ok) {
-        appendChatMessage('assistant', `Error: ${data.error || `HTTP ${res.status}`}`);
+        streamTextIntoBubble(thinkingBubble, `Error: ${data.error || `HTTP ${res.status}`}`);
         return;
       }
       const reply = data.reply || '(empty response)';
@@ -488,7 +597,7 @@
           displayReply += `\n\n[Hermes] Repo setup failed: ${data.actionResult.error}`;
         }
       }
-      appendChatMessage('assistant', displayReply, intent);
+      streamTextIntoBubble(thinkingBubble, displayReply, intent);
       if (data.repoPath && !el.repoInput.value.trim()) {
         el.repoInput.value = data.repoPath;
       }

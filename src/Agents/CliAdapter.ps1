@@ -359,8 +359,16 @@ $promptFlag = if ($AgentProfile.PSObject.Properties.Name -contains 'prompt_flag'
     }
     else { '' }
 
+    $resolvedCommand = $command
+    $cmdInfo = Get-Command -Name $command -CommandType Application -ErrorAction SilentlyContinue |
+        Where-Object { $_.Source -match '\.(exe|cmd|bat)$' } |
+        Select-Object -First 1
+    if ($null -ne $cmdInfo) {
+        $resolvedCommand = $cmdInfo.Source
+    }
+
     $psi = [System.Diagnostics.ProcessStartInfo]::new()
-    $psi.FileName = $command
+    $psi.FileName = $resolvedCommand
     if (-not [string]::IsNullOrWhiteSpace($promptFlag)) {
         foreach ($a in $cliArgs) { $psi.ArgumentList.Add($a) }
         $psi.ArgumentList.Add($promptFlag)

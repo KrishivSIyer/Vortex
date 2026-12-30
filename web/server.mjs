@@ -378,6 +378,10 @@ export function createServer(options = {}) {
     activeIssues: null,
     activeMode: null,
     activeChild: null,
+    activeTaskId: null,
+    activeRepoPath: null,
+    lastStatus: null,
+    lastTokensSavedPct: null,
     clients: new Set(),
   };
 
@@ -419,6 +423,18 @@ export function createServer(options = {}) {
           state.runState = 'awaiting_approval';
           broadcastStatus();
         }
+      }
+
+      const taskMatch = line.match(/\[(local-\d{8}-\d{6})\]/);
+      if (taskMatch) {
+        state.activeTaskId = taskMatch[1];
+      }
+      const summaryMatch = line.match(/\b(DONE|FAILED|REJECTED)\b.*\b(\d+\.\d{2})\s+\1\b/);
+      if (summaryMatch) {
+        state.lastStatus = summaryMatch[1];
+        state.lastTokensSavedPct = summaryMatch[2];
+      } else if (/rejected by operator/i.test(line)) {
+        state.lastStatus = 'REJECTED';
       }
     };
 
@@ -619,6 +635,10 @@ export function createServer(options = {}) {
         state.activeStage = 'triage';
         state.activeIssues = runLabel;
         state.activeMode = mode;
+        state.activeTaskId = null;
+        state.activeRepoPath = normalizedRepo || repoRoot;
+        state.lastStatus = null;
+        state.lastTokensSavedPct = null;
 
         const now = new Date().toISOString();
         const cmdSummary = hasPromptField
@@ -649,15 +669,38 @@ export function createServer(options = {}) {
           const ts = new Date().toISOString();
           state.activeChild = null;
           state.runState = 'idle';
-          const finalStage = code === 0 ? 'done' : 'error';
+          const finalStatus = state.lastStatus || (code === 0 ? 'DONE' : 'FAILED');
+          const finalStage = finalStatus === 'DONE' ? 'done' : 'error';
           state.activeStage = finalStage;
+
+          let worktreePath = null;
+          if (state.activeTaskId && state.activeRepoPath) {
+            const stateFile = path.join(state.activeRepoPath, '.runs', `task-${state.activeTaskId}`, 'state.json');
+            if (fs.existsSync(stateFile)) {
+              try {
+                const runState = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+                if (typeof runState?.worktree_path === 'string' && runState.worktree_path.trim()) {
+                  worktreePath = runState.worktree_path.trim();
+                }
+              } catch {
+                // ignore unreadable state.json
+              }
+            }
+          }
+
           broadcast('log', {
             stream: 'system',
             line: `Process exited with code ${code ?? -1}.`,
             timestamp: ts,
           });
           broadcast('stage', { stage: finalStage, line: `Exit code ${code ?? -1}`, timestamp: ts });
-          broadcastStatus({ exitCode: code ?? -1 });
+          broadcastStatus({
+            exitCode: code ?? -1,
+            taskId: state.activeTaskId,
+            finalStatus,
+            worktreePath,
+            tokensSavedPct: state.lastTokensSavedPct,
+          });
         });
 
         sendJson(res, 202, {
