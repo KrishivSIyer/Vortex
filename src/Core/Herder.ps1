@@ -231,6 +231,12 @@ function Invoke-OrchTaskPipeline {
         $failoverTotal += $buildRes.FailoverCount
 
         $null = Update-RunState -TaskId $TaskId -Phase 'VERIFY' -RunsRoot $RunsRoot
+        $retryBuilder = {
+            param($attempt, $stage, $feedback)
+            $retryPrompt = "$(Get-AgentPromptTemplate -Role 'builder')`n`n## Retry Feedback (Attempt $attempt - $stage)`nAddress every issue below in the existing files in this worktree:`n$feedback`n`n## PLAN.md`n$($planRes.Output)"
+            $null = Invoke-AgentRole -Config $Config -Role 'builder' -Prompt $retryPrompt -Mode $effectiveMode -WorkingDirectory $worktreePath -Mock:$Mock
+        }
+
         $loopParams = @{
             WorktreePath   = $worktreePath
             Config         = $Config
@@ -239,6 +245,7 @@ function Invoke-OrchTaskPipeline {
             AgentProfile   = $agentProfile
             IssueText      = $issue.Text
             MaxRetries     = [int]$Config.general.max_retries_per_milestone
+            OnRetry        = $retryBuilder
             Mock           = $Mock
             SkipCheckpoint = $Mock
         }
