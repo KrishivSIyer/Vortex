@@ -1,7 +1,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -28,12 +28,107 @@ const STATIC_FILES = new Map([
 ]);
 
 const VORTEX_SYSTEM_PROMPT = [
-  'You are Hermes, the concise local intake assistant for Vortex (jarvis-ops).',
-  'Help the operator scope coding tasks and decide whether to dispatch GitHub issue IDs or a local prompt.',
-  'When the user asks to start or run GitHub issues, recommend: .\\orch.ps1 run <id1,id2> --mode gated',
-  'When the user asks to build or change something locally without GitHub issues, recommend: .\\orch.ps1 run --prompt "<concise task>" --mode gated',
-  'Keep answers short, practical, and focused on engineering execution.',
+  'You are Hermes, the single-input task classifier and delegator for Vortex (jarvis-ops).',
+  'For EVERY user message, respond with ONLY a single JSON object (no markdown commentary outside it) using these fields:',
+  '{"intent":"chat|repo_setup|coding","reply":"concise response to user","repoPath":"","prompt":"","issues":""}',
+  'Rules:',
+  '- intent="repo_setup": creating a folder, initializing a git repo, or scaffolding an empty project directory. Put the target path in "repoPath". Hermes handles this natively without Vortex.',
+  '- intent="coding": building, editing, fixing, or implementing code/HTML/CSS/JS/scripts. Put a concise task prompt in "prompt" (or comma-separated GitHub issue IDs in "issues" ONLY if the user explicitly gave issue numbers), and optional target folder in "repoPath". Vortex will escalate to agy (spec/plan/critic) and opencode (builder).',
+  '- intent="chat": general questions, explanations, research notes, or greetings. Answer directly in "reply".',
 ].join(' ');
+
+export function parseHermesDecision(rawText) {
+  if (typeof rawText !== 'string') {
+    return {
+      intent: 'chat',
+      reply: '',
+      repoPath: '',
+      suggestedIssues: null,
+      suggestedPrompt: null,
+    };
+  }
+
+  const trimmed = rawText.trim();
+  const fencedMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fencedMatch ? fencedMatch[1].trim() : trimmed;
+
+  if (candidate.startsWith('{') && candidate.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(candidate);
+      const rawIntent = typeof parsed?.intent === 'string' ? parsed.intent.trim().toLowerCase() : 'chat';
+      const intent = rawIntent === 'coding' || rawIntent === 'repo_setup' ? rawIntent : 'chat';
+      const reply = typeof parsed?.reply === 'string' ? parsed.reply.trim() : '';
+      const repoPath = validateRepoPath(parsed?.repoPath) ?? '';
+      const suggestedIssues = validateIssueList(parsed?.issues);
+      const suggestedPrompt = validatePrompt(parsed?.prompt);
+
+      return {
+        intent,
+        reply: reply || (intent === 'coding' ? 'Escalating coding task to Vortex.' : intent === 'repo_setup' ? 'Setting up repository.' : ''),
+        repoPath,
+        suggestedIssues,
+        suggestedPrompt,
+      };
+    } catch {
+      // fall through to plain-text parsing
+    }
+  }
+
+  const suggestedIssues = extractSuggestedIssues(trimmed);
+  const suggestedPrompt = extractSuggestedPrompt(trimmed);
+  return {
+    intent: suggestedIssues || suggestedPrompt ? 'coding' : 'chat',
+    reply: trimmed,
+    repoPath: '',
+    suggestedIssues,
+    suggestedPrompt,
+  };
+}
+
+function initializeLocalRepo(repoPath) {
+  const validPath = validateRepoPath(repoPath);
+  if (!validPath) {
+    return { ok: false, error: 'Invalid repository path.' };
+  }
+  const resolved = path.resolve(validPath);
+  let initialized = false;
+  let createdCommit = false;
+
+  try {
+    fs.mkdirSync(resolved, { recursive: true });
+    const gitDir = path.join(resolved, '.git');
+    if (!fs.existsSync(gitDir)) {
+      const initRes = spawnSync('git', ['init'], { cwd: resolved, encoding: 'utf8' });
+      if (initRes.status !== 0) {
+        return { ok: false, repoPath: resolved, error: (initRes.stderr || 'git init failed').trim() };
+      }
+      initialized = true;
+    }
+
+    const headRes = spawnSync('git', ['rev-parse', '--verify', 'HEAD'], { cwd: resolved, encoding: 'utf8' });
+    if (headRes.status !== 0) {
+      const nameRes = spawnSync('git', ['config', 'user.name'], { cwd: resolved, encoding: 'utf8' });
+      if (nameRes.status !== 0 || !String(nameRes.stdout || '').trim()) {
+        spawnSync('git', ['config', 'user.name', 'Hermes Orchestrator'], { cwd: resolved, encoding: 'utf8' });
+      }
+      const emailRes = spawnSync('git', ['config', 'user.email'], { cwd: resolved, encoding: 'utf8' });
+      if (emailRes.status !== 0 || !String(emailRes.stdout || '').trim()) {
+        spawnSync('git', ['config', 'user.email', 'hermes@local'], { cwd: resolved, encoding: 'utf8' });
+      }
+      const commitRes = spawnSync('git', ['commit', '--allow-empty', '-m', 'chore: initial commit'], {
+        cwd: resolved,
+        encoding: 'utf8',
+      });
+      if (commitRes.status === 0) {
+        createdCommit = true;
+      }
+    }
+
+    return { ok: true, repoPath: resolved, initialized, createdCommit };
+  } catch (err) {
+    return { ok: false, repoPath: resolved, error: err?.message ?? 'Failed to initialize repository.' };
+  }
+}
 
 export function validateIssueList(raw) {
   if (typeof raw !== 'string') {
@@ -672,15 +767,34 @@ export function createServer(options = {}) {
         }
 
         const data = await upstreamRes.json();
-        const reply = data?.choices?.[0]?.message?.content ?? '';
-        const suggestedIssues = extractSuggestedIssues(reply);
-        const suggestedPrompt = extractSuggestedPrompt(reply);
+        const rawReply = data?.choices?.[0]?.message?.content ?? '';
+        const decision = parseHermesDecision(rawReply);
+
+        let actionResult = null;
+        if (decision.intent === 'repo_setup' && decision.repoPath) {
+          actionResult = initializeLocalRepo(decision.repoPath);
+          const ts = new Date().toISOString();
+          broadcast('log', {
+            stream: actionResult.ok ? 'system' : 'stderr',
+            line: actionResult.ok
+              ? `[HERMES:repo_setup] Ready: ${actionResult.repoPath} (init=${actionResult.initialized}, commit=${actionResult.createdCommit})`
+              : `[HERMES:repo_setup] Failed for ${decision.repoPath}: ${actionResult.error}`,
+            timestamp: ts,
+          });
+        }
+
+        const autoEscalate =
+          decision.intent === 'coding' && Boolean(decision.suggestedPrompt || decision.suggestedIssues);
 
         sendJson(res, 200, {
-          reply,
+          intent: decision.intent,
+          reply: decision.reply,
           model,
-          suggestedIssues,
-          suggestedPrompt,
+          repoPath: decision.repoPath || null,
+          actionResult,
+          suggestedIssues: decision.suggestedIssues,
+          suggestedPrompt: decision.suggestedPrompt,
+          autoEscalate,
         });
         return;
       }

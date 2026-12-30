@@ -516,6 +516,35 @@ code {
   white-space: nowrap;
 }
 
+.stage-agent {
+  font-size: 0.58rem;
+  font-family: var(--mono);
+  color: #52525b;
+  letter-spacing: 0.02em;
+  margin-top: -0.18rem;
+}
+
+.chat-intent {
+  font-size: 0.58rem;
+  font-family: var(--mono);
+  text-transform: uppercase;
+  padding: 0.04rem 0.34rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  margin-left: 0.35rem;
+  color: var(--text-secondary);
+}
+
+.chat-intent-coding {
+  border-color: rgba(56, 189, 248, 0.45);
+  color: var(--accent);
+}
+
+.chat-intent-repo_setup {
+  border-color: rgba(34, 197, 94, 0.45);
+  color: #86efac;
+}
+
 .stage.is-done::after {
   background: var(--success);
 }

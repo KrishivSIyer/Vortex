@@ -141,7 +141,16 @@ function Invoke-OrchCommand {
         return
     }
 
-    $cfg = if ($options.Config) { Get-OrchConfig -Path $options.Config } else { Get-OrchConfig }
+    $defaultConfigPath = Join-Path -Path $PSScriptRoot -ChildPath 'orchestrator.json'
+    $cfg = if ($options.Config) {
+        Get-OrchConfig -Path $options.Config
+    }
+    elseif (Test-Path -Path $defaultConfigPath -PathType Leaf) {
+        Get-OrchConfig -Path $defaultConfigPath
+    }
+    else {
+        Get-OrchConfig
+    }
 
     switch ($normalized) {
         'status' {

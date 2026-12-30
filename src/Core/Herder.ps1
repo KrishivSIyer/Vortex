@@ -214,6 +214,9 @@ function Invoke-OrchTaskPipeline {
         $specPrompt = "$(Get-AgentPromptTemplate -Role 'spec')`n`n## Issue`n$($issue.Text)`n`n## Repo Map`n$($budgetedSpecCtx.Text)"
         $specRes = Invoke-AgentRole -Config $Config -Role 'spec' -Prompt $specPrompt -Mode $effectiveMode -WorkingDirectory $worktreePath -Mock:$Mock
         $failoverTotal += $specRes.FailoverCount
+        $specAgentNote = if ($specRes.UsedFallback) { " (fallback after $($specRes.FailoverCount) failover(s))" } else { '' }
+        [Console]::Out.WriteLine("[STAGE:spec] Agent: $($specRes.SelectedProfile)$specAgentNote")
+        [Console]::Out.Flush()
         $specPath = Join-Path -Path $taskDir -ChildPath 'SPEC.md'
         Set-Content -Path $specPath -Value $specRes.Output -Encoding UTF8
 
@@ -222,6 +225,9 @@ function Invoke-OrchTaskPipeline {
         $planPrompt = "$(Get-AgentPromptTemplate -Role 'planner')`n`n## SPEC.md`n$($specRes.Output)"
         $planRes = Invoke-AgentRole -Config $Config -Role 'planner' -Prompt $planPrompt -Mode $effectiveMode -WorkingDirectory $worktreePath -Mock:$Mock
         $failoverTotal += $planRes.FailoverCount
+        $planAgentNote = if ($planRes.UsedFallback) { " (fallback after $($planRes.FailoverCount) failover(s))" } else { '' }
+        [Console]::Out.WriteLine("[STAGE:plan] Agent: $($planRes.SelectedProfile)$planAgentNote")
+        [Console]::Out.Flush()
         $planPath = Join-Path -Path $taskDir -ChildPath 'PLAN.md'
         Set-Content -Path $planPath -Value $planRes.Output -Encoding UTF8
         $null = Send-JarvisAlert -EventName 'plan_ready' -Message "Plan ready for task $TaskId." -Config $Config -Mock:$Mock
@@ -280,6 +286,16 @@ function Invoke-OrchTaskPipeline {
         $buildRes = Invoke-AgentRole -Config $Config -Role 'builder' -Prompt $buildPrompt -Mode $effectiveMode -WorkingDirectory $worktreePath -Mock:$Mock
         $selectedProfile = $buildRes.SelectedProfile
         $failoverTotal += $buildRes.FailoverCount
+        $buildAgentNote = if ($buildRes.UsedFallback) { " (fallback after $($buildRes.FailoverCount) failover(s))" } else { '' }
+        [Console]::Out.WriteLine("[STAGE:builder] Agent: $selectedProfile$buildAgentNote")
+        if ($buildRes.UsedFallback) {
+            foreach ($att in @($buildRes.Attempts)) {
+                if (-not $att.Success) {
+                    [Console]::Out.WriteLine("[STAGE:builder] Failover from $($att.ProfileName) (exit $($att.ExitCode)): $($att.Error)")
+                }
+            }
+        }
+        [Console]::Out.Flush()
 
         $null = Update-RunState -TaskId $TaskId -Phase 'VERIFY' -RunsRoot $RunsRoot
         $retryBuilder = {

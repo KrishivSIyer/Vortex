@@ -11,7 +11,10 @@ import {
   validateRepoPath,
   extractSuggestedIssues,
   extractSuggestedPrompt,
+  parseHermesDecision,
 } from '../server.mjs';
+import fs from 'node:fs';
+import os from 'node:os';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -315,5 +318,60 @@ describe('Vortex Mission Control server', () => {
     const data = await res.json();
     assert.equal(data.suggestedIssues, null);
     assert.equal(data.suggestedPrompt, 'Create hello world CLI');
+  });
+
+  it('parses Hermes JSON classification and executes repo_setup natively', async () => {
+    const codingDecision = parseHermesDecision(
+      JSON.stringify({
+        intent: 'coding',
+        reply: 'Escalating to Vortex.',
+        repoPath: 'C:\\temp\\demo',
+        prompt: 'Build a navbar',
+        issues: '',
+      })
+    );
+    assert.equal(codingDecision.intent, 'coding');
+    assert.equal(codingDecision.suggestedPrompt, 'Build a navbar');
+    assert.equal(codingDecision.repoPath, 'C:\\temp\\demo');
+
+    const tmpRepo = path.join(os.tmpdir(), `hermes-repo-${Date.now()}`);
+    try {
+      const { server, baseUrl } = await startTestServer({
+        fetchFn: async () => ({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    intent: 'repo_setup',
+                    reply: 'Creating your git repository now.',
+                    repoPath: tmpRepo,
+                    prompt: '',
+                    issues: '',
+                  }),
+                },
+              },
+            ],
+          }),
+        }),
+      });
+      activeServers.push(server);
+
+      const res = await fetch(`${baseUrl}/api/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ messages: [{ role: 'user', content: `Create repo at ${tmpRepo}` }] }),
+      });
+      assert.equal(res.status, 200);
+      const data = await res.json();
+      assert.equal(data.intent, 'repo_setup');
+      assert.equal(data.autoEscalate, false);
+      assert.equal(data.actionResult.ok, true);
+      assert.equal(fs.existsSync(path.join(tmpRepo, '.git')), true);
+    } finally {
+      fs.rmSync(tmpRepo, { recursive: true, force: true });
+    }
   });
 });

@@ -146,13 +146,19 @@
     el.logViewer.scrollTop = el.logViewer.scrollHeight;
   }
 
-  function appendChatMessage(role, content) {
+  function appendChatMessage(role, content, intent = null) {
     const wrapper = document.createElement('div');
     wrapper.className = `chat-msg ${role === 'user' ? 'chat-user' : 'chat-assistant'}`;
 
     const roleEl = document.createElement('div');
     roleEl.className = 'chat-role';
     roleEl.textContent = role === 'user' ? 'You' : 'Hermes';
+    if (role !== 'user' && intent) {
+      const badge = document.createElement('span');
+      badge.className = `chat-intent chat-intent-${intent}`;
+      badge.textContent = intent === 'coding' ? 'coding -> vortex' : intent;
+      roleEl.appendChild(badge);
+    }
 
     const bodyEl = document.createElement('div');
     bodyEl.className = 'chat-body';
@@ -472,8 +478,38 @@
       }
       const reply = data.reply || '(empty response)';
       state.messages.push({ role: 'assistant', content: reply });
-      appendChatMessage('assistant', reply);
+      const intent = data.intent || 'chat';
+      let displayReply = reply;
+      if (intent === 'repo_setup' && data.actionResult) {
+        if (data.actionResult.ok) {
+          displayReply += `\n\n[Hermes] Repo ready at: ${data.actionResult.repoPath}`;
+          el.repoInput.value = data.actionResult.repoPath;
+        } else {
+          displayReply += `\n\n[Hermes] Repo setup failed: ${data.actionResult.error}`;
+        }
+      }
+      appendChatMessage('assistant', displayReply, intent);
+      if (data.repoPath && !el.repoInput.value.trim()) {
+        el.repoInput.value = data.repoPath;
+      }
       setSuggestion({ issues: data.suggestedIssues, prompt: data.suggestedPrompt });
+
+      // Automatically escalate coding tasks to Vortex when idle
+      if (data.autoEscalate && state.runState === 'idle') {
+        const targetRepo = data.repoPath || el.repoInput.value.trim();
+        const mock = el.mockCheckbox.checked;
+        if (data.suggestedPrompt) {
+          setInputMode('prompt');
+          el.promptInput.value = data.suggestedPrompt;
+          el.modeSelect.value = 'gated';
+          await triggerRun({ prompt: data.suggestedPrompt, repo: targetRepo, mode: 'gated', mock });
+        } else if (data.suggestedIssues) {
+          setInputMode('issues');
+          el.issuesInput.value = data.suggestedIssues;
+          el.modeSelect.value = 'gated';
+          await triggerRun({ issues: data.suggestedIssues, repo: targetRepo, mode: 'gated', mock });
+        }
+      }
     } catch (err) {
       appendChatMessage('assistant', `Connection error: ${err.message}`);
     } finally {
