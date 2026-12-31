@@ -117,16 +117,20 @@ function Invoke-AgentRole {
 
     for ($i = 0; $i -lt $candidates.Count; $i++) {
         $candidate = $candidates[$i]
-        $result = Invoke-AgentCli `
-            -AgentProfile $candidate.Profile `
-            -Prompt $Prompt `
-            -Role $resolvedRole `
-            -Mode $Mode `
-            -ProfileName $candidate.ProfileName `
-            -WorkingDirectory $WorkingDirectory `
-            -TimeoutSeconds $TimeoutSeconds `
-            -Mock:$Mock `
-            -CliRunner $CliRunner
+        $cliParams = @{
+            AgentProfile     = $candidate.Profile
+            Prompt           = $Prompt
+            Role             = $resolvedRole
+            Mode             = $Mode
+            ProfileName      = $candidate.ProfileName
+            WorkingDirectory = $WorkingDirectory
+            Mock             = $Mock
+            CliRunner        = $CliRunner
+        }
+        if ($PSBoundParameters.ContainsKey('TimeoutSeconds')) {
+            $cliParams['TimeoutSeconds'] = $TimeoutSeconds
+        }
+        $result = Invoke-AgentCli @cliParams
 
         $attempts.Add([PSCustomObject]@{
                 ProfileName    = $candidate.ProfileName

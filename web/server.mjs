@@ -37,7 +37,7 @@ const VORTEX_SYSTEM_PROMPT = [
   '- intent="chat": general questions, explanations, research notes, or greetings. Answer directly in "reply".',
 ].join(' ');
 
-export function parseHermesDecision(rawText) {
+export function parseHermesDecision(rawText, userMessage = '') {
   if (typeof rawText !== 'string') {
     return {
       intent: 'chat',
@@ -76,12 +76,43 @@ export function parseHermesDecision(rawText) {
 
   const suggestedIssues = extractSuggestedIssues(trimmed);
   const suggestedPrompt = extractSuggestedPrompt(trimmed);
+  if (suggestedIssues || suggestedPrompt) {
+    return {
+      intent: 'coding',
+      reply: trimmed,
+      repoPath: '',
+      suggestedIssues,
+      suggestedPrompt,
+    };
+  }
+
+  // Deterministic fallback when a small local model replies in plain text
+  // instead of JSON for a clear coding request (optionally with a Windows path).
+  const userText = typeof userMessage === 'string' ? userMessage.trim() : '';
+  const hasCodingVerb = /\b(add|build|create|implement|update|modify|fix|refactor|customize|extend|write|develop)\b/i.test(userText);
+  if (userText && hasCodingVerb) {
+    const pathMatch = userText.match(/["']?([A-Za-z]:\\[^"'\r\n,;]+)["']?/);
+    const extractedRepo = pathMatch ? (validateRepoPath(pathMatch[1]) ?? '') : '';
+    const cleanedPrompt = validatePrompt(
+      pathMatch ? userText.replace(pathMatch[0], '').replace(/^[\s,;:-]+/, '').trim() : userText
+    );
+    if (cleanedPrompt && (extractedRepo || /\b(app|page|feature|tracker|timer|button|form|api|script|file|code|bug|html|css|js|dashboard)\b/i.test(userText))) {
+      return {
+        intent: 'coding',
+        reply: trimmed || 'Escalating coding task to Vortex.',
+        repoPath: extractedRepo,
+        suggestedIssues: null,
+        suggestedPrompt: cleanedPrompt,
+      };
+    }
+  }
+
   return {
-    intent: suggestedIssues || suggestedPrompt ? 'coding' : 'chat',
+    intent: 'chat',
     reply: trimmed,
     repoPath: '',
-    suggestedIssues,
-    suggestedPrompt,
+    suggestedIssues: null,
+    suggestedPrompt: null,
   };
 }
 
@@ -820,7 +851,26 @@ export function createServer(options = {}) {
 
         const data = await upstreamRes.json();
         const rawReply = data?.choices?.[0]?.message?.content ?? '';
-        const decision = parseHermesDecision(rawReply);
+        const lastUserMessage = [...sanitizedMessages].reverse().find((m) => m.role === 'user')?.content ?? '';
+        const decision = parseHermesDecision(rawReply, lastUserMessage);
+
+        // Preserve the operator's full verbatim prompt on coding tasks so the small
+        // local classifier model (qwen3.5-4b) never silently drops requirements.
+        if (decision.intent === 'coding' && !decision.suggestedIssues && lastUserMessage) {
+          let fullPrompt = lastUserMessage.trim();
+          if (decision.repoPath) {
+            fullPrompt = fullPrompt
+              .replace(`"${decision.repoPath}"`, '')
+              .replace(`'${decision.repoPath}'`, '')
+              .replace(decision.repoPath, '')
+              .replace(/^[\s,;:-]+/, '')
+              .trim();
+          }
+          const validatedFull = validatePrompt(fullPrompt);
+          if (validatedFull && (!decision.suggestedPrompt || validatedFull.length > decision.suggestedPrompt.length + 10)) {
+            decision.suggestedPrompt = validatedFull;
+          }
+        }
 
         let actionResult = null;
         if (decision.intent === 'repo_setup' && decision.repoPath) {

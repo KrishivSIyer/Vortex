@@ -432,9 +432,19 @@ function Invoke-OrchTaskPipeline {
         $stopwatch.Stop()
         $errMsg = $_.Exception.Message
         if (Test-Path -Path (Join-Path -Path $taskDir -ChildPath 'state.json')) {
-            $null = Update-RunState -TaskId $TaskId -Phase 'FAILED' -RunsRoot $RunsRoot
+            try {
+                $null = Update-RunState -TaskId $TaskId -Phase 'FAILED' -RunsRoot $RunsRoot
+            }
+            catch {
+                $null = $_
+            }
         }
-        $null = Send-JarvisAlert -EventName 'task_error' -Message "Task $TaskId failed." -Config $Config -Mock:$Mock
+        try {
+            $null = Send-JarvisAlert -EventName 'task_error' -Message "Task $TaskId failed." -Config $Config -Mock:$Mock
+        }
+        catch {
+            $null = $_
+        }
         return [PSCustomObject]@{
             TaskId         = $TaskId
             Mode           = $effectiveMode
