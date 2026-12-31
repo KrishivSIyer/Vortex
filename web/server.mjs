@@ -540,6 +540,15 @@ export function createServer(options = {}) {
         }
       }
 
+      const agentLineMatch = line.match(/^\[AGENT:([^:\]]+)(?::err)?\]\s*(.+)$/);
+      if (agentLineMatch) {
+        broadcast('agent_activity', {
+          agent: agentLineMatch[1],
+          text: agentLineMatch[2].slice(0, 140),
+          timestamp,
+        });
+      }
+
       const taskMatch = line.match(/\[(local-\d{8}-\d{6})\]/);
       if (taskMatch) {
         state.activeTaskId = taskMatch[1];
@@ -988,6 +997,8 @@ export function createServer(options = {}) {
           return;
         }
 
+        const recentMessages = sanitizedMessages.slice(-6);
+        const useStream = Boolean(body?.stream !== false);
         let upstreamRes;
         try {
           upstreamRes = await fetchFn(endpoint, {
@@ -995,7 +1006,13 @@ export function createServer(options = {}) {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               model,
-              messages: [{ role: 'system', content: VORTEX_SYSTEM_PROMPT }, ...sanitizedMessages],
+              stream: useStream,
+              think: false,
+              temperature: 0.2,
+              max_tokens: 256,
+              options: { num_predict: 256, temperature: 0.2 },
+              keep_alive: '30m',
+              messages: [{ role: 'system', content: VORTEX_SYSTEM_PROMPT }, ...recentMessages],
             }),
           });
         } catch (fetchErr) {
@@ -1015,8 +1032,39 @@ export function createServer(options = {}) {
           return;
         }
 
-        const data = await upstreamRes.json();
-        const rawReply = data?.choices?.[0]?.message?.content ?? '';
+        let rawReply = '';
+        const contentType = upstreamRes.headers?.get?.('content-type') ?? '';
+        if (upstreamRes.body && typeof upstreamRes.body.getReader === 'function' && /event-stream|ndjson/i.test(contentType)) {
+          const reader = upstreamRes.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = '';
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            const lines = buffer.split(/\r?\n/);
+            buffer = lines.pop() ?? '';
+            for (const rawLine of lines) {
+              const trimmed = rawLine.trim();
+              if (!trimmed || trimmed === 'data: [DONE]') continue;
+              const payloadStr = trimmed.startsWith('data:') ? trimmed.slice(5).trim() : trimmed;
+              try {
+                const parsed = JSON.parse(payloadStr);
+                const delta = parsed?.choices?.[0]?.delta?.content ?? parsed?.message?.content ?? '';
+                if (delta) {
+                  rawReply += delta;
+                  broadcast('chat_delta', { chunk: delta, timestamp: new Date().toISOString() });
+                }
+              } catch {
+                // ignore malformed SSE chunk
+              }
+            }
+          }
+        } else {
+          const data = await upstreamRes.json();
+          rawReply = data?.choices?.[0]?.message?.content ?? '';
+        }
+
         const lastUserMessage = [...sanitizedMessages].reverse().find((m) => m.role === 'user')?.content ?? '';
         const decision = parseHermesDecision(rawReply, lastUserMessage);
 

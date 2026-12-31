@@ -66,6 +66,7 @@
     activeIssues: null,
     activeMode: null,
     liveVortexMsg: null,
+    activeHermesBubble: null,
     lastSlashedTokens: 0,
   };
 
@@ -587,6 +588,33 @@
       }
     });
 
+    es.addEventListener('agent_activity', (evt) => {
+      const data = JSON.parse(evt.data);
+      const cleanText = String(data.text || '').trim();
+      if (!cleanText) return;
+      const snippet = cleanText.length > 96 ? `${cleanText.slice(0, 96)}…` : cleanText;
+      const label = `${data.agent || 'agent'}: ${snippet}`;
+      if (!state.liveVortexMsg) {
+        state.liveVortexMsg = createThinkingBubble('Vortex', label);
+      } else {
+        state.liveVortexMsg.textEl.textContent = label;
+        el.chatHistory.scrollTop = el.chatHistory.scrollHeight;
+      }
+    });
+
+    es.addEventListener('chat_delta', (evt) => {
+      const data = JSON.parse(evt.data);
+      if (!state.activeHermesBubble || !data.chunk) return;
+      if (!state.activeHermesBubble.streamStarted) {
+        state.activeHermesBubble.streamStarted = true;
+        state.activeHermesBubble.streamText = '';
+      }
+      state.activeHermesBubble.streamText += data.chunk;
+      const preview = state.activeHermesBubble.streamText.trim();
+      state.activeHermesBubble.textEl.textContent = preview.length > 140 ? `${preview.slice(-140)}` : preview;
+      el.chatHistory.scrollTop = el.chatHistory.scrollHeight;
+    });
+
     es.addEventListener('settings', (evt) => {
       const data = JSON.parse(evt.data);
       applySettings(data);
@@ -663,6 +691,7 @@
     state.messages.push({ role: 'user', content: text });
     appendChatMessage('user', text);
     const thinkingBubble = createThinkingBubble('Hermes', 'Thinking…');
+    state.activeHermesBubble = thinkingBubble;
 
     try {
       const res = await fetch('/api/chat', {
@@ -672,6 +701,7 @@
       });
       const data = await res.json();
       if (!res.ok) {
+        state.activeHermesBubble = null;
         streamTextIntoBubble(thinkingBubble, `Error: ${data.error || `HTTP ${res.status}`}`);
         return;
       }
@@ -687,6 +717,7 @@
           displayReply += `\n\n[Hermes] Repo setup failed: ${data.actionResult.error}`;
         }
       }
+      state.activeHermesBubble = null;
       streamTextIntoBubble(thinkingBubble, displayReply, intent);
       if (data.repoPath && !el.repoInput.value.trim()) {
         el.repoInput.value = data.repoPath;

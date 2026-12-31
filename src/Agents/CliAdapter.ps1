@@ -394,30 +394,76 @@ $promptFlag = if ($AgentProfile.PSObject.Properties.Name -contains 'prompt_flag'
             $proc.StandardInput.Close()
         }
 
-        $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
-        $stderrTask = $proc.StandardError.ReadToEndAsync()
-        $exited = $proc.WaitForExit($effectiveTimeout * 1000)
+        $stdoutLines = [System.Collections.Generic.List[string]]::new()
+        $stderrLines = [System.Collections.Generic.List[string]]::new()
+        $stdoutTask = $proc.StandardOutput.ReadLineAsync()
+        $stderrTask = $proc.StandardError.ReadLineAsync()
+        $deadline = [DateTime]::UtcNow.AddSeconds($effectiveTimeout)
 
-        if (-not $exited) {
-            try { $proc.Kill() } catch { $null = $_ }
-            $stopwatch.Stop()
-            return [PSCustomObject]@{
-                Success        = $false
-                Output         = ''
-                Error          = "Agent CLI '$command' timed out after ${effectiveTimeout}s."
-                ExitCode       = 124
-                IsRateLimited  = $false
-                IsTimeout      = $true
-                ProfileName    = $ProfileName
-                Command        = $command
-                UsedMock       = $false
-                SandboxApplied = $sandboxApplied
-                DurationMs     = [int]$stopwatch.ElapsedMilliseconds
+        while ($null -ne $stdoutTask -or $null -ne $stderrTask) {
+            if (-not $proc.HasExited -and [DateTime]::UtcNow -ge $deadline) {
+                try { $proc.Kill() } catch { $null = $_ }
+                $stopwatch.Stop()
+                return [PSCustomObject]@{
+                    Success        = $false
+                    Output         = ($stdoutLines -join "`n").TrimEnd()
+                    Error          = "Agent CLI '$command' timed out after ${effectiveTimeout}s."
+                    ExitCode       = 124
+                    IsRateLimited  = $false
+                    IsTimeout      = $true
+                    ProfileName    = $ProfileName
+                    Command        = $command
+                    UsedMock       = $false
+                    SandboxApplied = $sandboxApplied
+                    DurationMs     = [int]$stopwatch.ElapsedMilliseconds
+                }
+            }
+
+            $didWork = $false
+            if ($null -ne $stdoutTask -and $stdoutTask.IsCompleted) {
+                $didWork = $true
+                $line = $stdoutTask.GetAwaiter().GetResult()
+                if ($null -eq $line) {
+                    $stdoutTask = $null
+                }
+                else {
+                    $stdoutLines.Add($line)
+                    if (-not [string]::IsNullOrWhiteSpace($line)) {
+                        [Console]::Out.WriteLine("[AGENT:$ProfileName] $line")
+                        [Console]::Out.Flush()
+                    }
+                    $stdoutTask = $proc.StandardOutput.ReadLineAsync()
+                }
+            }
+
+            if ($null -ne $stderrTask -and $stderrTask.IsCompleted) {
+                $didWork = $true
+                $errLine = $stderrTask.GetAwaiter().GetResult()
+                if ($null -eq $errLine) {
+                    $stderrTask = $null
+                }
+                else {
+                    $stderrLines.Add($errLine)
+                    if (-not [string]::IsNullOrWhiteSpace($errLine)) {
+                        [Console]::Out.WriteLine("[AGENT:$ProfileName:err] $errLine")
+                        [Console]::Out.Flush()
+                    }
+                    $stderrTask = $proc.StandardError.ReadLineAsync()
+                }
+            }
+
+            if (-not $didWork) {
+                Start-Sleep -Milliseconds 40
             }
         }
 
-        $stdout = $stdoutTask.GetAwaiter().GetResult()
-        $stderr = $stderrTask.GetAwaiter().GetResult()
+        if (-not $proc.HasExited) {
+            $remainingMs = [int][Math]::Max(100, ($deadline - [DateTime]::UtcNow).TotalMilliseconds)
+            $null = $proc.WaitForExit($remainingMs)
+        }
+
+        $stdout = ($stdoutLines -join "`n")
+        $stderr = ($stderrLines -join "`n")
         $exitCode = $proc.ExitCode
         $stopwatch.Stop()
         $combined = "$stdout`n$stderr"
