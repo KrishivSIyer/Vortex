@@ -41,6 +41,15 @@
     agentCards: document.getElementById('agentCards'),
     worktreeList: document.getElementById('worktreeList'),
     refreshHealthBtn: document.getElementById('refreshHealthBtn'),
+    tokenBudgetSlider: document.getElementById('tokenBudgetSlider'),
+    tokenBudgetValue: document.getElementById('tokenBudgetValue'),
+    tokensLeftBadge: document.getElementById('tokensLeftBadge'),
+    agyModelInput: document.getElementById('agyModelInput'),
+    agyEffortSelect: document.getElementById('agyEffortSelect'),
+    opencodeModelInput: document.getElementById('opencodeModelInput'),
+    opencodeEffortSelect: document.getElementById('opencodeEffortSelect'),
+    saveSettingsBtn: document.getElementById('saveSettingsBtn'),
+    saveSettingsStatus: document.getElementById('saveSettingsStatus'),
     preflightList: document.getElementById('preflightList'),
     refreshPreflightBtn: document.getElementById('refreshPreflightBtn'),
     logViewer: document.getElementById('logViewer'),
@@ -57,7 +66,82 @@
     activeIssues: null,
     activeMode: null,
     liveVortexMsg: null,
+    lastSlashedTokens: 0,
   };
+
+  function updateTokenReadout(budget) {
+    const numBudget = Number(budget || 8000);
+    if (el.tokenBudgetValue) {
+      el.tokenBudgetValue.textContent = numBudget.toLocaleString();
+    }
+    if (el.tokensLeftBadge) {
+      const remaining = Math.max(0, numBudget - state.lastSlashedTokens);
+      el.tokensLeftBadge.textContent = `${remaining.toLocaleString()} left`;
+      el.tokensLeftBadge.title = `Last slashed: ${state.lastSlashedTokens.toLocaleString()} tokens`;
+    }
+  }
+
+  function applySettings(data) {
+    if (!data) return;
+    if (data.lastTokenMetrics) {
+      state.lastSlashedTokens = Number(data.lastTokenMetrics.slashedTokens ?? 0);
+    }
+    if (data.tokenSlasher?.max_spec_tokens && el.tokenBudgetSlider) {
+      const budget = Number(data.tokenSlasher.max_spec_tokens);
+      el.tokenBudgetSlider.value = String(budget);
+      updateTokenReadout(budget);
+    }
+    const agy = data.agents?.agy_cli;
+    if (agy) {
+      if (el.agyModelInput) el.agyModelInput.value = agy.model || '';
+      if (el.agyEffortSelect) el.agyEffortSelect.value = agy.effort || '';
+    }
+    const opencode = data.agents?.opencode_cli;
+    if (opencode) {
+      if (el.opencodeModelInput) el.opencodeModelInput.value = opencode.model || '';
+      if (el.opencodeEffortSelect) el.opencodeEffortSelect.value = opencode.effort || '';
+    }
+  }
+
+  async function saveSettings() {
+    if (!el.saveSettingsBtn) return;
+    el.saveSettingsBtn.disabled = true;
+    try {
+      const res = await fetch('/api/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          max_spec_tokens: Number(el.tokenBudgetSlider?.value || 8000),
+          agents: {
+            agy_cli: {
+              model: el.agyModelInput?.value.trim() || '',
+              effort: el.agyEffortSelect?.value || '',
+            },
+            opencode_cli: {
+              model: el.opencodeModelInput?.value.trim() || '',
+              effort: el.opencodeEffortSelect?.value || '',
+            },
+          },
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        appendLog('stderr', `Settings save failed: ${data.error || res.status}`);
+        return;
+      }
+      applySettings(data);
+      if (el.saveSettingsStatus) {
+        el.saveSettingsStatus.textContent = 'Saved ✓';
+        el.saveSettingsStatus.classList.remove('hidden');
+        setTimeout(() => el.saveSettingsStatus.classList.add('hidden'), 2200);
+      }
+      loadHealth();
+    } catch (err) {
+      appendLog('stderr', `Settings save error: ${err.message}`);
+    } finally {
+      el.saveSettingsBtn.disabled = false;
+    }
+  }
 
   function createThinkingBubble(senderLabel, labelText) {
     const wrapper = document.createElement('div');
@@ -362,6 +446,7 @@
       }
       renderAgents(data.agents);
       renderWorktrees(data.worktrees);
+      applySettings(data);
       applyRunState(data);
     } catch (err) {
       appendLog('stderr', `Health check error: ${err.message}`);
@@ -500,6 +585,11 @@
       if (data.stage !== 'done' && data.stage !== 'error') {
         updateVortexProgress(data.stage);
       }
+    });
+
+    es.addEventListener('settings', (evt) => {
+      const data = JSON.parse(evt.data);
+      applySettings(data);
     });
 
     es.addEventListener('log', (evt) => {
@@ -643,6 +733,16 @@
       const collapsed = el.agentsPanel.classList.toggle('is-collapsed');
       el.toggleAgentsBtn.setAttribute('aria-expanded', String(!collapsed));
     });
+  }
+
+  if (el.tokenBudgetSlider) {
+    el.tokenBudgetSlider.addEventListener('input', () => {
+      updateTokenReadout(el.tokenBudgetSlider.value);
+    });
+  }
+
+  if (el.saveSettingsBtn) {
+    el.saveSettingsBtn.addEventListener('click', saveSettings);
   }
 
   el.refreshHealthBtn.addEventListener('click', loadHealth);

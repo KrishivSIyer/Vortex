@@ -374,4 +374,48 @@ describe('Vortex Mission Control server', () => {
       fs.rmSync(tmpRepo, { recursive: true, force: true });
     }
   });
+
+  it('supports GET and POST /api/settings for token budget and agent model/effort', async () => {
+    const tmpRoot = path.join(os.tmpdir(), `vortex-settings-${Date.now()}`);
+    fs.mkdirSync(tmpRoot, { recursive: true });
+    fs.copyFileSync(path.join(REPO_ROOT, 'orchestrator.json'), path.join(tmpRoot, 'orchestrator.json'));
+    try {
+      const { server, baseUrl } = await startTestServer({ repoRoot: tmpRoot });
+      activeServers.push(server);
+
+      const getRes = await fetch(`${baseUrl}/api/settings`);
+      assert.equal(getRes.status, 200);
+      const initial = await getRes.json();
+      assert.ok(initial.tokenSlasher.max_spec_tokens >= 1000);
+      assert.equal(typeof initial.lastTokenMetrics.tokensRemaining, 'number');
+
+      const badRes = await fetch(`${baseUrl}/api/settings`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ max_spec_tokens: 100 }),
+      });
+      assert.equal(badRes.status, 400);
+
+      const postRes = await fetch(`${baseUrl}/api/settings`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          max_spec_tokens: 16000,
+          agents: {
+            agy_cli: { model: 'gemini-2.5-pro', effort: 'high' },
+            opencode_cli: { model: 'openrouter/auto', effort: 'medium' },
+          },
+        }),
+      });
+      assert.equal(postRes.status, 200);
+      const updated = await postRes.json();
+      assert.equal(updated.tokenSlasher.max_spec_tokens, 16000);
+      assert.equal(updated.agents.agy_cli.model, 'gemini-2.5-pro');
+      assert.equal(updated.agents.agy_cli.effort, 'high');
+      assert.equal(updated.agents.opencode_cli.model, 'openrouter/auto');
+      assert.equal(updated.agents.opencode_cli.effort, 'medium');
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });

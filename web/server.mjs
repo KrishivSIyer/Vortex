@@ -305,10 +305,87 @@ function listWorktrees(repoRoot, config) {
   return [];
 }
 
+function writeOrchestratorConfig(repoRoot, config) {
+  const configPath = path.join(repoRoot, 'orchestrator.json');
+  const tmpPath = `${configPath}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(config, null, 2) + '\n', 'utf8');
+  fs.renameSync(tmpPath, configPath);
+}
+
+function getLatestTokenMetrics(repoRoot, maxSpecTokens) {
+  const runsDir = path.join(repoRoot, '.runs');
+  if (!fs.existsSync(runsDir)) {
+    return { rawTokens: 0, slashedTokens: 0, percentSaved: 0, tokensRemaining: maxSpecTokens, taskId: null };
+  }
+  try {
+    const entries = fs
+      .readdirSync(runsDir, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && entry.name.startsWith('task-'))
+      .map((entry) => {
+        const statePath = path.join(runsDir, entry.name, 'state.json');
+        const mtime = fs.existsSync(statePath) ? fs.statSync(statePath).mtimeMs : 0;
+        return { name: entry.name, statePath, mtime };
+      })
+      .filter((item) => item.mtime > 0)
+      .sort((a, b) => b.mtime - a.mtime);
+
+    if (entries.length === 0) {
+      return { rawTokens: 0, slashedTokens: 0, percentSaved: 0, tokensRemaining: maxSpecTokens, taskId: null };
+    }
+    const latest = JSON.parse(fs.readFileSync(entries[0].statePath, 'utf8'));
+    const rawTokens = Number(latest?.token_metrics?.raw_tokens ?? 0);
+    const slashedTokens = Number(latest?.token_metrics?.slashed_tokens ?? 0);
+    const percentSaved = Number(latest?.token_metrics?.percent_saved ?? 0);
+    const tokensRemaining = Math.max(0, maxSpecTokens - slashedTokens);
+    return {
+      rawTokens,
+      slashedTokens,
+      percentSaved,
+      tokensRemaining,
+      taskId: latest?.task_id ?? entries[0].name.replace(/^task-/, ''),
+    };
+  } catch {
+    return { rawTokens: 0, slashedTokens: 0, percentSaved: 0, tokensRemaining: maxSpecTokens, taskId: null };
+  }
+}
+
+function buildSettingsPayload(repoRoot) {
+  const config = readOrchestratorConfig(repoRoot);
+  const slasher = config?.token_slasher ?? {};
+  const maxSpecTokens = Number(slasher.max_spec_tokens ?? 8000);
+  const maxPlanTokens = Number(slasher.max_plan_tokens ?? 12000);
+  const maxBuildTokens = Number(slasher.max_build_tokens ?? 16000);
+  const maxLogLines = Number(slasher.max_log_lines ?? 40);
+  const agy = config?.agents?.profiles?.agy_cli ?? {};
+  const opencode = config?.agents?.profiles?.opencode_cli ?? {};
+
+  return {
+    tokenSlasher: {
+      max_spec_tokens: maxSpecTokens,
+      max_plan_tokens: maxPlanTokens,
+      max_build_tokens: maxBuildTokens,
+      max_log_lines: maxLogLines,
+    },
+    agents: {
+      agy_cli: {
+        model: typeof agy.model === 'string' ? agy.model : '',
+        effort: typeof agy.effort === 'string' ? agy.effort : '',
+      },
+      opencode_cli: {
+        model: typeof opencode.model === 'string' ? opencode.model : '',
+        effort: typeof opencode.effort === 'string' ? opencode.effort : '',
+      },
+    },
+    lastTokenMetrics: getLatestTokenMetrics(repoRoot, maxSpecTokens),
+  };
+}
+
 function buildHealthPayload(repoRoot, state) {
   const config = readOrchestratorConfig(repoRoot);
   const profiles = config?.agents?.profiles ?? {};
   const roles = config?.agents?.roles ?? {};
+  const slasher = config?.token_slasher ?? {};
+  const maxSpecTokens = Number(slasher.max_spec_tokens ?? 8000);
 
   const roleMap = {};
   for (const [role, assigned] of Object.entries(roles)) {
@@ -347,6 +424,13 @@ function buildHealthPayload(repoRoot, state) {
     defaultMode: config?.general?.default_mode ?? 'gated',
     ttsPreset: config?.tts?.voice_preset ?? 'ultron',
     ollamaModel: profiles?.ollama_local?.model ?? DEFAULT_OLLAMA_MODEL,
+    tokenSlasher: {
+      max_spec_tokens: maxSpecTokens,
+      max_plan_tokens: Number(slasher.max_plan_tokens ?? 12000),
+      max_build_tokens: Number(slasher.max_build_tokens ?? 16000),
+      max_log_lines: Number(slasher.max_log_lines ?? 40),
+    },
+    lastTokenMetrics: getLatestTokenMetrics(repoRoot, maxSpecTokens),
     agents,
     roles,
     worktrees: listWorktrees(repoRoot, config),
@@ -522,6 +606,88 @@ export function createServer(options = {}) {
       if (method === 'GET' && pathname === '/api/health') {
         const payload = buildHealthPayload(repoRoot, state);
         sendJson(res, 200, payload);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/settings') {
+        sendJson(res, 200, buildSettingsPayload(repoRoot));
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/settings') {
+        const body = await readJsonBody(req);
+        const config = readOrchestratorConfig(repoRoot);
+        const VALID_EFFORTS = new Set(['', 'low', 'medium', 'high']);
+
+        if (body?.max_spec_tokens !== undefined) {
+          const val = Number(body.max_spec_tokens);
+          if (!Number.isInteger(val) || val < 1000 || val > 32000) {
+            sendJson(res, 400, { error: 'max_spec_tokens must be an integer between 1000 and 32000.' });
+            return;
+          }
+          config.token_slasher = config.token_slasher ?? {};
+          config.token_slasher.max_spec_tokens = val;
+        }
+
+        if (body?.max_plan_tokens !== undefined) {
+          const val = Number(body.max_plan_tokens);
+          if (!Number.isInteger(val) || val < 1000 || val > 32000) {
+            sendJson(res, 400, { error: 'max_plan_tokens must be an integer between 1000 and 32000.' });
+            return;
+          }
+          config.token_slasher = config.token_slasher ?? {};
+          config.token_slasher.max_plan_tokens = val;
+        }
+
+        if (body?.max_build_tokens !== undefined) {
+          const val = Number(body.max_build_tokens);
+          if (!Number.isInteger(val) || val < 2000 || val > 64000) {
+            sendJson(res, 400, { error: 'max_build_tokens must be an integer between 2000 and 64000.' });
+            return;
+          }
+          config.token_slasher = config.token_slasher ?? {};
+          config.token_slasher.max_build_tokens = val;
+        }
+
+        if (body?.agents && typeof body.agents === 'object') {
+          for (const agentKey of ['agy_cli', 'opencode_cli']) {
+            const incoming = body.agents[agentKey];
+            if (!incoming || typeof incoming !== 'object') continue;
+            const profile = config?.agents?.profiles?.[agentKey];
+            if (!profile) continue;
+
+            if (incoming.model !== undefined) {
+              if (typeof incoming.model !== 'string' || incoming.model.includes('\0') || incoming.model.length > 120) {
+                sendJson(res, 400, { error: `Invalid model for ${agentKey}.` });
+                return;
+              }
+              const trimmedModel = incoming.model.trim();
+              if (trimmedModel) {
+                profile.model = trimmedModel;
+              } else {
+                delete profile.model;
+              }
+            }
+
+            if (incoming.effort !== undefined) {
+              if (typeof incoming.effort !== 'string' || !VALID_EFFORTS.has(incoming.effort.trim().toLowerCase())) {
+                sendJson(res, 400, { error: `Invalid effort for ${agentKey}. Expected low, medium, high, or empty.` });
+                return;
+              }
+              const normalizedEffort = incoming.effort.trim().toLowerCase();
+              if (normalizedEffort) {
+                profile.effort = normalizedEffort;
+              } else {
+                delete profile.effort;
+              }
+            }
+          }
+        }
+
+        writeOrchestratorConfig(repoRoot, config);
+        const updated = buildSettingsPayload(repoRoot);
+        broadcast('settings', updated);
+        sendJson(res, 200, { ok: true, ...updated });
         return;
       }
 

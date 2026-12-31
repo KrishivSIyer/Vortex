@@ -161,6 +161,44 @@
             </div>
 
             <div class="agents-body" id="agentsBody">
+              <div class="controls-strip">
+                <div class="token-slider-group">
+                  <div class="token-slider-top">
+                    <label for="tokenBudgetSlider">Token Slasher Budget</label>
+                    <span class="token-readout">
+                      <strong id="tokenBudgetValue">8,000</strong>
+                      <span class="token-left-pill" id="tokensLeftBadge">8,000 left</span>
+                    </span>
+                  </div>
+                  <input type="range" id="tokenBudgetSlider" min="1000" max="32000" step="500" value="8000" />
+                </div>
+
+                <div class="model-controls">
+                  <div class="model-field">
+                    <span class="model-label">agy</span>
+                    <input type="text" id="agyModelInput" placeholder="CLI default" autocomplete="off" />
+                    <select id="agyEffortSelect" aria-label="agy effort">
+                      <option value="">default</option>
+                      <option value="low">low</option>
+                      <option value="medium">medium</option>
+                      <option value="high">high</option>
+                    </select>
+                  </div>
+                  <div class="model-field">
+                    <span class="model-label">opencode</span>
+                    <input type="text" id="opencodeModelInput" placeholder="CLI default" autocomplete="off" />
+                    <select id="opencodeEffortSelect" aria-label="opencode effort">
+                      <option value="">default</option>
+                      <option value="low">low</option>
+                      <option value="medium">medium</option>
+                      <option value="high">high</option>
+                    </select>
+                  </div>
+                  <button type="button" class="btn btn-accent btn-xs" id="saveSettingsBtn">Save</button>
+                  <span class="save-status hidden" id="saveSettingsStatus">Saved</span>
+                </div>
+              </div>
+
               <div class="agent-cards" id="agentCards">
                 <p class="muted">Loading agents…</p>
               </div>
