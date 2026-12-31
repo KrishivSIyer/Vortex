@@ -168,12 +168,26 @@
     row.appendChild(dots);
     row.appendChild(text);
     bodyEl.appendChild(row);
+
+    let actionsEl = null;
+    if (senderLabel === 'Vortex') {
+      actionsEl = document.createElement('div');
+      actionsEl.className = 'chat-inline-actions';
+      const inlineStop = document.createElement('button');
+      inlineStop.type = 'button';
+      inlineStop.className = 'btn btn-danger btn-xs';
+      inlineStop.textContent = 'Stop';
+      inlineStop.addEventListener('click', () => sendGateDecision('stop'));
+      actionsEl.appendChild(inlineStop);
+      bodyEl.appendChild(actionsEl);
+    }
+
     wrapper.appendChild(roleEl);
     wrapper.appendChild(bodyEl);
     el.chatHistory.appendChild(wrapper);
     el.chatHistory.scrollTop = el.chatHistory.scrollHeight;
 
-    return { wrapper, roleEl, bodyEl, textEl: text };
+    return { wrapper, roleEl, bodyEl, textEl: text, actionsEl };
   }
 
   function updateVortexProgress(stage) {
@@ -586,6 +600,55 @@
       if (data.stage !== 'done' && data.stage !== 'error') {
         updateVortexProgress(data.stage);
       }
+    });
+
+    es.addEventListener('plan', (evt) => {
+      const data = JSON.parse(evt.data);
+      const planText = String(data.text || '').trim();
+      if (!planText) return;
+
+      const card = document.createElement('div');
+      card.className = 'chat-msg chat-assistant';
+
+      const roleEl = document.createElement('div');
+      roleEl.className = 'chat-role';
+      roleEl.textContent = data.taskId ? `Vortex Plan · ${data.taskId}` : 'Vortex Plan';
+
+      const pre = document.createElement('div');
+      pre.className = 'chat-plan-card';
+      pre.textContent = planText;
+
+      const actions = document.createElement('div');
+      actions.className = 'chat-inline-actions';
+
+      const approve = document.createElement('button');
+      approve.type = 'button';
+      approve.className = 'btn btn-success btn-xs';
+      approve.textContent = 'Approve & Build';
+      approve.addEventListener('click', () => {
+        approve.disabled = true;
+        reject.disabled = true;
+        sendGateDecision('approve');
+      });
+
+      const reject = document.createElement('button');
+      reject.type = 'button';
+      reject.className = 'btn btn-danger btn-xs';
+      reject.textContent = 'Reject';
+      reject.addEventListener('click', () => {
+        approve.disabled = true;
+        reject.disabled = true;
+        sendGateDecision('reject');
+      });
+
+      actions.appendChild(approve);
+      actions.appendChild(reject);
+
+      card.appendChild(roleEl);
+      card.appendChild(pre);
+      card.appendChild(actions);
+      el.chatHistory.appendChild(card);
+      el.chatHistory.scrollTop = el.chatHistory.scrollHeight;
     });
 
     es.addEventListener('agent_activity', (evt) => {

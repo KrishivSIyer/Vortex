@@ -236,7 +236,7 @@ function Invoke-OrchTaskPipeline {
         $shouldPauseForApproval = ($effectiveMode -eq 'gated') -and ((-not $Mock) -or ($null -ne $ApprovalPrompt))
         if ($shouldPauseForApproval) {
             $null = Update-RunState -TaskId $TaskId -Phase 'APPROVAL' -RunsRoot $RunsRoot
-            $planPreview = ($planRes.Output -split '\r?\n' | Select-Object -First 12) -join [Environment]::NewLine
+            $planPreview = ($planRes.Output -split '\r?\n' | Select-Object -First 80) -join [Environment]::NewLine
             [Console]::Out.WriteLine("=== PLAN READY FOR TASK $TaskId ===")
             if (-not [string]::IsNullOrWhiteSpace($planPreview)) {
                 [Console]::Out.WriteLine($planPreview)

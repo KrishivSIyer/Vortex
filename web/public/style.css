@@ -1189,3 +1189,25 @@ code {
   font-family: var(--mono);
   color: #86efac;
 }
+
+.chat-plan-card {
+  margin-top: 0.45rem;
+  padding: 0.5rem 0.6rem;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--terminal);
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  max-height: 220px;
+  overflow-y: auto;
+  color: #e4e4e7;
+}
+
+.chat-inline-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin-top: 0.45rem;
+}

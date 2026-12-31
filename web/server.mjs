@@ -497,6 +497,8 @@ export function createServer(options = {}) {
     activeRepoPath: null,
     lastStatus: null,
     lastTokensSavedPct: null,
+    capturingPlan: false,
+    planLines: [],
     clients: new Set(),
   };
 
@@ -529,6 +531,22 @@ export function createServer(options = {}) {
       if (!line) return;
       const timestamp = new Date().toISOString();
       broadcast('log', { stream: streamName, line, timestamp });
+
+      if (/^=== PLAN READY FOR TASK /i.test(line)) {
+        state.capturingPlan = true;
+        state.planLines = [];
+      } else if (state.capturingPlan) {
+        if (APPROVAL_PROMPT_PATTERN.test(line)) {
+          state.capturingPlan = false;
+          broadcast('plan', {
+            taskId: state.activeTaskId,
+            text: state.planLines.join('\n'),
+            timestamp,
+          });
+        } else {
+          state.planLines.push(line);
+        }
+      }
 
       const detected = detectStage(line);
       if (detected) {
@@ -957,14 +975,22 @@ export function createServer(options = {}) {
         }
         const child = state.activeChild;
         try {
-          child.kill('SIGTERM');
+          if (process.platform === 'win32' && child.pid) {
+            spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+          } else {
+            child.kill('SIGTERM');
+          }
         } catch {
-          child.kill();
+          try {
+            child.kill();
+          } catch {
+            // ignore kill errors
+          }
         }
         const ts = new Date().toISOString();
         broadcast('log', {
           stream: 'system',
-          line: 'Stop signal sent to active orch.ps1 process.',
+          line: 'Stop signal sent — terminated active process tree.',
           timestamp: ts,
         });
         sendJson(res, 200, { ok: true, state: 'stopping' });
